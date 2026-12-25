@@ -906,17 +906,22 @@ class LocalApiServer(
     ): T {
         val contentLength = session.headers["content-length"]?.trim()?.toLongOrNull()
             ?: throw IllegalArgumentException("Missing or invalid Content-Length header")
-        if (contentLength < 0L) {
-            throw IllegalArgumentException("Invalid negative Content-Length header")
+        if (contentLength <= 0L) {
+            throw IllegalArgumentException("Missing JSON request body")
         }
         if (contentLength > maxBytes) {
             throw PayloadTooLargeException("Request body exceeds maximum size of $maxBytes bytes")
         }
-        val files = HashMap<String, String>()
-        session.parseBody(files)
-        val rawBody = files["postData"]
-            ?: files["content"]?.let { java.io.File(it).takeIf { f -> f.exists() }?.readText() }
-            ?: throw IllegalArgumentException("Missing JSON request body")
+        val expected = contentLength.toInt()
+        val buffer = ByteArray(expected)
+        val stream = session.inputStream
+        var offset = 0
+        while (offset < expected) {
+            val read = stream.read(buffer, offset, expected - offset)
+            if (read == -1) break
+            offset += read
+        }
+        val rawBody = String(buffer, 0, offset, Charsets.UTF_8)
         return try {
             json.decodeFromString<T>(rawBody)
         } catch (e: Exception) {
