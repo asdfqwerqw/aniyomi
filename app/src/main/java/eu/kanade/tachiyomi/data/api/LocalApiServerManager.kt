@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.api
 
+import android.content.Context
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import mihon.domain.extensionrepo.manga.interactor.GetMangaExtensionRepo
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.manga.interactor.GetMangaCategories
 import tachiyomi.domain.entries.manga.interactor.GetLibraryManga
+import tachiyomi.domain.entries.manga.interactor.GetManga
 import tachiyomi.domain.history.manga.interactor.GetMangaHistory
 import tachiyomi.domain.items.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.source.manga.service.MangaSourceManager
@@ -22,8 +24,10 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 class LocalApiServerManager(
+    private val context: Context,
     private val preferences: LocalApiPreferences,
     private val getLibraryManga: GetLibraryManga,
+    private val getManga: GetManga,
     private val getMangaCategories: GetMangaCategories,
     private val getChaptersByMangaId: GetChaptersByMangaId,
     private val getMangaHistory: GetMangaHistory,
@@ -32,6 +36,7 @@ class LocalApiServerManager(
 ) {
     private var server: LocalApiServer? = null
     private var activePort: Int? = null
+    private var foregroundServiceActive = false
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -49,8 +54,18 @@ class LocalApiServerManager(
             .onEach { (enabled, port) ->
                 withContext(Dispatchers.IO) {
                     if (enabled) {
-                        ensureStarted(port)
+                        preferences.ensureAuthToken()
+                        val startedService = LocalApiForegroundService.start(context)
+                        foregroundServiceActive = startedService
+                        if (!startedService) {
+                            // Cold-started in background: defer FGS until app enters foreground
+                            _lastError.value = null
+                        } else if (server?.isAlive == true && activePort != port) {
+                            ensureStarted(port)
+                        }
                     } else {
+                        foregroundServiceActive = false
+                        LocalApiForegroundService.stop(context)
                         stop()
                     }
                 }
@@ -58,8 +73,16 @@ class LocalApiServerManager(
             .launchIn(scope)
     }
 
+    fun onAppForegrounded() {
+        if (preferences.enabled().get() && (!foregroundServiceActive || !_isRunning.value)) {
+            preferences.ensureAuthToken()
+            foregroundServiceActive = LocalApiForegroundService.start(context)
+        }
+    }
+
     @Synchronized
     fun ensureStarted(port: Int) {
+        preferences.ensureAuthToken()
         if (server?.isAlive == true && activePort == port) {
             _isRunning.value = true
             _lastError.value = null
@@ -71,13 +94,14 @@ class LocalApiServerManager(
                 portNumber = port,
                 authTokenProvider = { preferences.authToken().get() },
                 getLibraryManga = getLibraryManga,
+                getManga = getManga,
                 getMangaCategories = getMangaCategories,
                 getChaptersByMangaId = getChaptersByMangaId,
                 getMangaHistory = getMangaHistory,
                 getMangaExtensionRepo = getMangaExtensionRepo,
                 mangaSourceManager = mangaSourceManager,
             )
-            newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
             server = newServer
             activePort = port
             _isRunning.value = true
@@ -100,22 +124,38 @@ class LocalApiServerManager(
             server = null
             activePort = null
             _isRunning.value = false
+            _lastError.value = null
         }
     }
 
     fun getDeviceIpAddresses(): List<String> {
         return try {
-            NetworkInterface.getNetworkInterfaces()
+            val addresses = NetworkInterface.getNetworkInterfaces()
                 ?.toList()
                 .orEmpty()
                 .filter { it.isUp && !it.isLoopback }
                 .flatMap { it.inetAddresses.toList() }
                 .filterIsInstance<Inet4Address>()
-                .map { it.hostAddress ?: "" }
+                .mapNotNull { it.hostAddress }
                 .filter { it.isNotBlank() }
                 .distinct()
+
+            val preferred = addresses.filter { isLanOrTailscaleIp(it) }
+            if (preferred.isNotEmpty()) preferred else addresses
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    private fun isLanOrTailscaleIp(ip: String): Boolean {
+        val parts = ip.split(".").mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4) return false
+        return when {
+            parts[0] == 192 && parts[1] == 168 -> true
+            parts[0] == 10 -> true
+            parts[0] == 172 && parts[1] in 16..31 -> true
+            parts[0] == 100 && parts[1] in 64..127 -> true // Tailscale CGNAT range
+            else -> false
         }
     }
 }

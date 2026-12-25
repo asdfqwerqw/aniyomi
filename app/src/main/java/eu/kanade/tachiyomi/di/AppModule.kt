@@ -239,8 +239,10 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { TorrentServerUtils(get(), get()) }
         addSingletonFactory {
             eu.kanade.tachiyomi.data.api.LocalApiServerManager(
+                context = app,
                 preferences = get(),
                 getLibraryManga = get(),
+                getManga = get(),
                 getMangaCategories = get(),
                 getChaptersByMangaId = get(),
                 getMangaHistory = get(),

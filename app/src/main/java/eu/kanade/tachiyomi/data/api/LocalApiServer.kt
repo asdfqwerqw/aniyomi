@@ -2,12 +2,16 @@ package eu.kanade.tachiyomi.data.api
 
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
@@ -15,15 +19,24 @@ import mihon.domain.extensionrepo.manga.interactor.GetMangaExtensionRepo
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.manga.interactor.GetMangaCategories
 import tachiyomi.domain.entries.manga.interactor.GetLibraryManga
+import tachiyomi.domain.entries.manga.interactor.GetManga
 import tachiyomi.domain.history.manga.interactor.GetMangaHistory
 import tachiyomi.domain.items.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.library.manga.LibraryManga
 import tachiyomi.domain.source.manga.service.MangaSourceManager
+import java.net.URI
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class LocalApiServer(
     private val portNumber: Int,
     private val authTokenProvider: () -> String,
     private val getLibraryManga: GetLibraryManga,
+    private val getManga: GetManga,
     private val getMangaCategories: GetMangaCategories,
     private val getChaptersByMangaId: GetChaptersByMangaId,
     private val getMangaHistory: GetMangaHistory,
@@ -36,17 +49,26 @@ class LocalApiServer(
         ignoreUnknownKeys = true
     }
 
-    override fun serve(session: IHTTPSession): Response {
-        if (session.method == Method.OPTIONS) {
-            return withCors(newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, ""))
-        }
+    private val executor: ExecutorService = Executors.newFixedThreadPool(MAX_WORKERS) { runnable ->
+        Thread(runnable, "LocalApiServer-Worker").apply { isDaemon = true }
+    }
 
+    init {
+        setAsyncRunner(BoundedAsyncRunner(executor))
+    }
+
+    override fun stop() {
+        super.stop()
+        executor.shutdownNow()
+    }
+
+    override fun serve(session: IHTTPSession): Response {
         if (session.method != Method.GET) {
             return errorResponse(Response.Status.METHOD_NOT_ALLOWED, "Only GET requests are supported")
         }
 
         val expectedToken = authTokenProvider().trim()
-        if (expectedToken.isNotEmpty() && !isAuthorized(session, expectedToken)) {
+        if (expectedToken.isEmpty() || !isAuthorized(session, expectedToken)) {
             return errorResponse(Response.Status.UNAUTHORIZED, "Invalid or missing API token")
         }
 
@@ -57,6 +79,10 @@ class LocalApiServer(
             runBlocking(Dispatchers.IO) {
                 route(path, params)
             }
+        } catch (e: TimeoutCancellationException) {
+            errorResponse(Response.Status.INTERNAL_ERROR, "Upstream source request timed out")
+        } catch (e: IllegalArgumentException) {
+            errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid request parameter")
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "LocalApiServer error handling $path" }
             errorResponse(Response.Status.INTERNAL_ERROR, e.message ?: "Internal server error")
@@ -84,7 +110,7 @@ class LocalApiServer(
         if (path == "/api/categories") {
             val categories = getMangaCategories.await().map {
                 ApiCategory(
-                    id = it.id,
+                    id = it.id.toString(),
                     name = it.name,
                     order = it.order,
                     hidden = it.hidden,
@@ -93,13 +119,19 @@ class LocalApiServer(
             return jsonResponse(categories)
         }
 
+        if (path == "/api/library/taste-profile") {
+            val topLimit = params.parseIntParam("limit", defaultValue = 30, min = 1, max = 100)
+            val merged = buildMergedLibrary(getLibraryManga.await())
+            return jsonResponse(buildTasteProfile(merged, topLimit))
+        }
+
         if (path == "/api/library") {
             val query = params.firstParam("q")?.trim().orEmpty()
-            val categoryId = params.firstParam("categoryId")?.toLongOrNull()
-            val sourceId = params.firstParam("sourceId")?.toLongOrNull()
-            val unreadOnly = params.firstParam("unreadOnly")?.toBooleanStrictOrNull() == true
-            val offset = (params.firstParam("offset")?.toIntOrNull() ?: 0).coerceAtLeast(0)
-            val limit = (params.firstParam("limit")?.toIntOrNull() ?: 200).coerceIn(1, 1000)
+            val categoryId = params.parseOptionalLongParam("categoryId")?.toString()
+            val sourceId = params.parseOptionalLongParam("sourceId")?.toString()
+            val unreadOnly = params.parseOptionalBooleanParam("unreadOnly") == true
+            val offset = params.parseIntParam("offset", defaultValue = 0, min = 0, max = Int.MAX_VALUE)
+            val limit = params.parseIntParam("limit", defaultValue = 200, min = 1, max = 1000)
 
             var items = buildMergedLibrary(getLibraryManga.await())
             if (query.isNotEmpty()) {
@@ -131,13 +163,14 @@ class LocalApiServer(
                 ?: return errorResponse(Response.Status.BAD_REQUEST, "Invalid mangaId")
             val isChaptersOnly = libraryDetailMatch.groupValues[2] == "/chapters"
 
-            val manga = buildMergedLibrary(getLibraryManga.await()).firstOrNull { it.id == mangaId }
+            val manga = getManga.await(mangaId)?.takeIf { it.favorite }
                 ?: return errorResponse(Response.Status.NOT_FOUND, "Manga not found in library")
 
-            val chapters = getChaptersByMangaId.await(mangaId).map {
+            val chapters = getChaptersByMangaId.await(mangaId)
+            val apiChapters = chapters.map {
                 ApiChapter(
-                    id = it.id,
-                    mangaId = it.mangaId,
+                    id = it.id.toString(),
+                    mangaId = it.mangaId.toString(),
                     name = it.name,
                     url = it.url,
                     chapterNumber = it.chapterNumber,
@@ -151,21 +184,53 @@ class LocalApiServer(
                 )
             }
 
-            return if (isChaptersOnly) {
-                jsonResponse(chapters)
-            } else {
-                jsonResponse(ApiMangaDetailResponse(manga = manga, chapters = chapters))
+            if (isChaptersOnly) {
+                return jsonResponse(apiChapters)
             }
+
+            val categoryIds = getMangaCategories.await(mangaId).map { it.id.toString() }.ifEmpty { listOf("0") }
+            val history = getMangaHistory.await(mangaId)
+            val lastRead = history.mapNotNull { it.readAt?.time }.maxOrNull() ?: 0L
+            val readCount = chapters.count { it.read }.toLong()
+            val totalChapters = chapters.size.toLong()
+            val bookmarkCount = chapters.count { it.bookmark }.toLong()
+            val latestUpload = chapters.maxOfOrNull { it.dateUpload } ?: 0L
+            val sourceName = mangaSourceManager.getOrStub(manga.source).name
+
+            val apiManga = ApiLibraryManga(
+                id = manga.id.toString(),
+                sourceId = manga.source.toString(),
+                sourceName = sourceName,
+                title = manga.title,
+                url = manga.url,
+                author = manga.author,
+                artist = manga.artist,
+                description = manga.description,
+                genres = manga.genre.orEmpty(),
+                status = manga.status,
+                thumbnailUrl = manga.thumbnailUrl,
+                categoryIds = categoryIds,
+                totalChapters = totalChapters,
+                readCount = readCount,
+                unreadCount = (totalChapters - readCount).coerceAtLeast(0L),
+                bookmarkCount = bookmarkCount,
+                lastRead = lastRead,
+                latestUpload = latestUpload,
+                dateAdded = manga.dateAdded,
+                favorite = manga.favorite,
+            )
+
+            return jsonResponse(ApiMangaDetailResponse(manga = apiManga, chapters = apiChapters))
         }
 
         if (path == "/api/history") {
             val query = params.firstParam("q")?.trim().orEmpty()
-            val limit = (params.firstParam("limit")?.toIntOrNull() ?: 50).coerceIn(1, 500)
+            val limit = params.parseIntParam("limit", defaultValue = 50, min = 1, max = 500)
             val history = getMangaHistory.subscribe(query).first().take(limit).map {
                 ApiHistoryItem(
-                    id = it.id,
-                    mangaId = it.mangaId,
-                    chapterId = it.chapterId,
+                    id = it.id.toString(),
+                    mangaId = it.mangaId.toString(),
+                    chapterId = it.chapterId.toString(),
                     title = it.title,
                     chapterNumber = it.chapterNumber,
                     readAt = it.readAt?.time,
@@ -194,7 +259,7 @@ class LocalApiServer(
             val lang = params.firstParam("lang")?.trim().orEmpty()
             var sources = mangaSourceManager.getCatalogueSources().map { source ->
                 ApiMangaSource(
-                    id = source.id,
+                    id = source.id.toString(),
                     name = source.name,
                     lang = source.lang,
                     supportsLatest = source.supportsLatest,
@@ -215,41 +280,282 @@ class LocalApiServer(
             val sourceId = sourceActionMatch.groupValues[1].toLongOrNull()
                 ?: return errorResponse(Response.Status.BAD_REQUEST, "Invalid sourceId")
             val action = sourceActionMatch.groupValues[2]
-            val page = (params.firstParam("page")?.toIntOrNull() ?: 1).coerceAtLeast(1)
 
             val source = mangaSourceManager.get(sourceId) as? CatalogueSource
                 ?: return errorResponse(Response.Status.NOT_FOUND, "Catalogue manga source not found: $sourceId")
 
+            if (action == "filters") {
+                val filterList = withTimeout(SOURCE_TIMEOUT_MS) { source.getFilterList() }
+                return jsonResponse(
+                    ApiSourceFiltersResponse(
+                        sourceId = source.id.toString(),
+                        sourceName = source.name,
+                        filters = serializeFilters(filterList),
+                    ),
+                )
+            }
+
+            if (action == "manga") {
+                val rawUrl = params.firstParam("url")?.trim().orEmpty()
+                if (rawUrl.isEmpty()) {
+                    return errorResponse(Response.Status.BAD_REQUEST, "Missing required query parameter 'url'")
+                }
+                val normalizedUrl = normalizeMangaUrlForSource(source, rawUrl)
+                val inputManga = SManga.create().apply {
+                    url = normalizedUrl
+                    title = ""
+                }
+                val details = withTimeout(SOURCE_TIMEOUT_MS) {
+                    source.getMangaDetails(inputManga)
+                }
+                return jsonResponse(
+                    ApiSourceMangaDetailResponse(
+                        sourceId = source.id.toString(),
+                        sourceName = source.name,
+                        manga = details.toApiSourceManga(fallbackUrl = normalizedUrl),
+                    ),
+                )
+            }
+
+            val page = params.parseIntParam("page", defaultValue = 1, min = 1, max = 500)
+            var appliedInclude: List<String> = emptyList()
+            var appliedExclude: List<String> = emptyList()
+
             val mangasPage = when (action) {
                 "search" -> {
                     val query = params.firstParam("q")?.trim().orEmpty()
-                    if (query.isEmpty()) {
-                        return errorResponse(Response.Status.BAD_REQUEST, "Missing required query parameter 'q'")
+                    val includeTags = params.parseCsvParam("includeTags")
+                    val excludeTags = params.parseCsvParam("excludeTags")
+                    if (query.isEmpty() && includeTags.isEmpty() && excludeTags.isEmpty()) {
+                        return errorResponse(
+                            Response.Status.BAD_REQUEST,
+                            "At least one of 'q', 'includeTags', or 'excludeTags' is required",
+                        )
                     }
-                    source.getSearchManga(page, query, source.getFilterList())
+                    withTimeout(SOURCE_TIMEOUT_MS) {
+                        val filters = source.getFilterList()
+                        val matched = applyTagFilters(filters, includeTags, excludeTags)
+                        appliedInclude = matched.first
+                        appliedExclude = matched.second
+                        source.getSearchManga(page, query, filters)
+                    }
                 }
-                "popular" -> source.getPopularManga(page)
+                "popular" -> withTimeout(SOURCE_TIMEOUT_MS) { source.getPopularManga(page) }
                 "latest" -> {
                     if (!source.supportsLatest) {
                         return errorResponse(Response.Status.BAD_REQUEST, "Source does not support latest updates")
                     }
-                    source.getLatestUpdates(page)
+                    withTimeout(SOURCE_TIMEOUT_MS) { source.getLatestUpdates(page) }
                 }
                 else -> return errorResponse(Response.Status.NOT_FOUND, "Unknown source action: $action")
             }
 
             return jsonResponse(
                 ApiSourceSearchResponse(
-                    sourceId = source.id,
+                    sourceId = source.id.toString(),
                     sourceName = source.name,
                     page = page,
                     hasNextPage = mangasPage.hasNextPage,
+                    appliedIncludeTags = appliedInclude,
+                    appliedExcludeTags = appliedExclude,
                     results = mangasPage.mangas.map { it.toApiSourceManga() },
                 ),
             )
         }
 
         return errorResponse(Response.Status.NOT_FOUND, "Endpoint not found: $path")
+    }
+
+    private fun normalizeMangaUrlForSource(source: CatalogueSource, rawUrl: String): String {
+        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
+            return rawUrl
+        }
+        val httpSource = source as? HttpSource
+            ?: throw IllegalArgumentException("Absolute URL is only supported for HTTP sources")
+        val targetUri = try {
+            URI(rawUrl)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Malformed manga url")
+        }
+        val baseUri = try {
+            URI(httpSource.baseUrl)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Source baseUrl is invalid")
+        }
+        val sameOrigin = targetUri.scheme.equals(baseUri.scheme, ignoreCase = true) &&
+            targetUri.host.equals(baseUri.host, ignoreCase = true) &&
+            targetUri.port == baseUri.port
+        if (!sameOrigin) {
+            throw IllegalArgumentException("Manga URL origin does not match source baseUrl (${httpSource.baseUrl})")
+        }
+        val baseClean = httpSource.baseUrl.trimEnd('/')
+        return rawUrl.removePrefix(baseClean).ifEmpty { "/" }
+    }
+
+    private fun serializeFilters(filters: List<*>): List<ApiSourceFilter> {
+        return filters.mapNotNull { item ->
+            when (item) {
+                is Filter.CheckBox -> ApiSourceFilter(
+                    type = "checkbox",
+                    name = item.name,
+                    state = item.state.toString(),
+                )
+                is Filter.TriState -> ApiSourceFilter(
+                    type = "tristate",
+                    name = item.name,
+                    state = when (item.state) {
+                        Filter.TriState.STATE_INCLUDE -> "include"
+                        Filter.TriState.STATE_EXCLUDE -> "exclude"
+                        else -> "ignore"
+                    },
+                )
+                is Filter.Select<*> -> ApiSourceFilter(
+                    type = "select",
+                    name = item.name,
+                    state = item.values.getOrNull(item.state)?.toString(),
+                    options = item.values.map { it.toString() },
+                )
+                is Filter.Sort -> ApiSourceFilter(
+                    type = "sort",
+                    name = item.name,
+                    state = item.state?.let { "${item.values.getOrNull(it.index) ?: it.index}:${if (it.ascending) "asc" else "desc"}" },
+                    options = item.values.toList(),
+                )
+                is Filter.Text -> ApiSourceFilter(
+                    type = "text",
+                    name = item.name,
+                    state = item.state,
+                )
+                is Filter.Group<*> -> ApiSourceFilter(
+                    type = "group",
+                    name = item.name,
+                    children = serializeFilters(item.state),
+                )
+                is Filter.Header -> ApiSourceFilter(type = "header", name = item.name)
+                else -> null
+            }
+        }
+    }
+
+    private fun applyTagFilters(
+        filterList: FilterList,
+        includeTags: List<String>,
+        excludeTags: List<String>,
+    ): Pair<List<String>, List<String>> {
+        if (includeTags.isEmpty() && excludeTags.isEmpty()) {
+            return emptyList<String>() to emptyList()
+        }
+        val includeSet = includeTags.map { it.lowercase() }.toSet()
+        val excludeSet = excludeTags.map { it.lowercase() }.toSet()
+        val matchedInclude = mutableListOf<String>()
+        val matchedExclude = mutableListOf<String>()
+
+        fun visit(items: List<*>) {
+            for (item in items) {
+                when (item) {
+                    is Filter.CheckBox -> {
+                        val key = item.name.trim().lowercase()
+                        if (key in includeSet) {
+                            item.state = true
+                            matchedInclude.add(item.name)
+                        }
+                    }
+                    is Filter.TriState -> {
+                        val key = item.name.trim().lowercase()
+                        when {
+                            key in includeSet -> {
+                                item.state = Filter.TriState.STATE_INCLUDE
+                                matchedInclude.add(item.name)
+                            }
+                            key in excludeSet -> {
+                                item.state = Filter.TriState.STATE_EXCLUDE
+                                matchedExclude.add(item.name)
+                            }
+                        }
+                    }
+                    is Filter.Group<*> -> visit(item.state)
+                }
+            }
+        }
+
+        visit(filterList)
+        return matchedInclude.distinct() to matchedExclude.distinct()
+    }
+
+    private fun buildTasteProfile(library: List<ApiLibraryManga>, topLimit: Int): ApiTasteProfileResponse {
+        val tagCounts = mutableMapOf<String, Int>()
+        val tagReadChapters = mutableMapOf<String, Long>()
+        val tagScores = mutableMapOf<String, Double>()
+        val authorCounts = mutableMapOf<String, Int>()
+        val authorReadChapters = mutableMapOf<String, Long>()
+        val sourceCounts = mutableMapOf<String, Int>()
+
+        var startedCount = 0
+        var completedReadCount = 0
+        var totalReadChapters = 0L
+
+        for (item in library) {
+            if (item.readCount > 0) startedCount++
+            if (item.totalChapters > 0 && item.unreadCount == 0L) completedReadCount++
+            totalReadChapters += item.readCount
+
+            sourceCounts[item.sourceName] = (sourceCounts[item.sourceName] ?: 0) + 1
+
+            val completionRatio = if (item.totalChapters > 0) {
+                item.readCount.toDouble() / item.totalChapters.toDouble()
+            } else {
+                0.0
+            }
+            val weight = 1.0 + completionRatio + (item.readCount.coerceAtMost(100).toDouble() / 50.0)
+
+            for (rawGenre in item.genres) {
+                val tag = rawGenre.trim()
+                if (tag.isEmpty()) continue
+                tagCounts[tag] = (tagCounts[tag] ?: 0) + 1
+                tagReadChapters[tag] = (tagReadChapters[tag] ?: 0L) + item.readCount
+                tagScores[tag] = (tagScores[tag] ?: 0.0) + weight
+            }
+
+            val author = item.author?.trim().orEmpty()
+            if (author.isNotEmpty()) {
+                authorCounts[author] = (authorCounts[author] ?: 0) + 1
+                authorReadChapters[author] = (authorReadChapters[author] ?: 0L) + item.readCount
+            }
+        }
+
+        val topTags = tagCounts.keys
+            .map { tag ->
+                val rawScore = tagScores[tag] ?: 0.0
+                ApiTagStat(
+                    tag = tag,
+                    mangaCount = tagCounts[tag] ?: 0,
+                    totalReadChapters = tagReadChapters[tag] ?: 0L,
+                    score = (rawScore * 100.0).roundToInt() / 100.0,
+                )
+            }
+            .sortedByDescending { it.score }
+            .take(topLimit)
+
+        val topAuthors = authorCounts.keys
+            .map { author ->
+                ApiAuthorStat(
+                    name = author,
+                    mangaCount = authorCounts[author] ?: 0,
+                    totalReadChapters = authorReadChapters[author] ?: 0L,
+                )
+            }
+            .sortedWith(compareByDescending<ApiAuthorStat> { it.mangaCount }.thenByDescending { it.totalReadChapters })
+            .take(20)
+
+        return ApiTasteProfileResponse(
+            totalLibraryManga = library.size,
+            startedMangaCount = startedCount,
+            completedReadMangaCount = completedReadCount,
+            totalReadChapters = totalReadChapters,
+            topTags = topTags,
+            topAuthors = topAuthors,
+            topSources = sourceCounts.entries.sortedByDescending { it.value }.associate { it.key to it.value },
+        )
     }
 
     private fun buildMergedLibrary(entries: List<LibraryManga>): List<ApiLibraryManga> {
@@ -261,8 +567,8 @@ class LocalApiServer(
                 val manga = first.manga
                 val sourceName = mangaSourceManager.getOrStub(manga.source).name
                 ApiLibraryManga(
-                    id = manga.id,
-                    sourceId = manga.source,
+                    id = manga.id.toString(),
+                    sourceId = manga.source.toString(),
                     sourceName = sourceName,
                     title = manga.title,
                     url = manga.url,
@@ -272,7 +578,7 @@ class LocalApiServer(
                     genres = manga.genre.orEmpty(),
                     status = manga.status,
                     thumbnailUrl = manga.thumbnailUrl,
-                    categoryIds = group.map { it.category }.distinct().sorted(),
+                    categoryIds = group.map { it.category }.distinct().sorted().map { it.toString() },
                     totalChapters = first.totalChapters,
                     readCount = first.readCount,
                     unreadCount = first.unreadCount,
@@ -286,10 +592,12 @@ class LocalApiServer(
             .sortedBy { it.title.lowercase() }
     }
 
-    private fun SManga.toApiSourceManga(): ApiSourceManga {
+    private fun SManga.toApiSourceManga(fallbackUrl: String = ""): ApiSourceManga {
+        val safeUrl = runCatching { url }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        val safeTitle = runCatching { title }.getOrNull().orEmpty()
         return ApiSourceManga(
-            title = title,
-            url = url,
+            title = safeTitle,
+            url = safeUrl,
             author = author,
             artist = artist,
             description = description,
@@ -302,33 +610,84 @@ class LocalApiServer(
 
     private fun isAuthorized(session: IHTTPSession, expectedToken: String): Boolean {
         val authHeader = session.headers["authorization"] ?: session.headers["Authorization"]
-        if (authHeader != null && authHeader.equals("Bearer $expectedToken", ignoreCase = false)) {
-            return true
-        }
-        val queryToken = session.parameters.firstParam("token")
-        return queryToken == expectedToken
+        val candidate = when {
+            authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true) ->
+                authHeader.substring(7).trim()
+            else -> session.parameters.firstParam("token")?.trim()
+        } ?: return false
+
+        return MessageDigest.isEqual(
+            candidate.toByteArray(StandardCharsets.UTF_8),
+            expectedToken.toByteArray(StandardCharsets.UTF_8),
+        )
     }
 
     private fun Map<String, List<String>>.firstParam(key: String): String? = this[key]?.firstOrNull()
 
+    private fun Map<String, List<String>>.parseOptionalLongParam(key: String): Long? {
+        val raw = firstParam(key)?.trim() ?: return null
+        if (raw.isEmpty()) return null
+        return raw.toLongOrNull() ?: throw IllegalArgumentException("Invalid integer parameter '$key': $raw")
+    }
+
+    private fun Map<String, List<String>>.parseOptionalBooleanParam(key: String): Boolean? {
+        val raw = firstParam(key)?.trim() ?: return null
+        if (raw.isEmpty()) return null
+        return raw.toBooleanStrictOrNull() ?: throw IllegalArgumentException("Invalid boolean parameter '$key': $raw")
+    }
+
+    private fun Map<String, List<String>>.parseIntParam(key: String, defaultValue: Int, min: Int, max: Int): Int {
+        val raw = firstParam(key)?.trim() ?: return defaultValue
+        if (raw.isEmpty()) return defaultValue
+        val parsed = raw.toIntOrNull() ?: throw IllegalArgumentException("Invalid integer parameter '$key': $raw")
+        return parsed.coerceIn(min, max)
+    }
+
+    private fun Map<String, List<String>>.parseCsvParam(key: String): List<String> {
+        val raw = firstParam(key)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
     private inline fun <reified T> jsonResponse(payload: T, status: Response.Status = Response.Status.OK): Response {
         val body = json.encodeToString(payload)
-        return withCors(newFixedLengthResponse(status, "application/json; charset=utf-8", body))
+        return newFixedLengthResponse(status, "application/json; charset=utf-8", body)
     }
 
     private fun errorResponse(status: Response.Status, message: String): Response {
         return jsonResponse(ApiErrorResponse(error = message), status)
     }
 
-    private fun withCors(response: Response): Response {
-        response.addHeader("Access-Control-Allow-Origin", "*")
-        response.addHeader("Access-Control-Allow-Methods", "GET, OPTIONS")
-        response.addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type")
-        return response
+    private class BoundedAsyncRunner(
+        private val executor: ExecutorService,
+    ) : AsyncRunner {
+        private val running = Collections.synchronizedList(mutableListOf<ClientHandler>())
+
+        override fun closeAll() {
+            for (clientHandler in ArrayList(running)) {
+                clientHandler.close()
+            }
+        }
+
+        override fun closed(clientHandler: ClientHandler) {
+            running.remove(clientHandler)
+        }
+
+        override fun exec(code: ClientHandler) {
+            running.add(code)
+            try {
+                executor.execute(code)
+            } catch (_: Exception) {
+                running.remove(code)
+                code.close()
+            }
+        }
     }
 
     companion object {
+        private const val MAX_WORKERS = 8
+        private const val SOURCE_TIMEOUT_MS = 20_000L
         private val LIBRARY_DETAIL_REGEX = Regex("^/api/library/(\\d+)(/chapters)?$")
-        private val SOURCE_ACTION_REGEX = Regex("^/api/sources/(-?\\d+)/(search|popular|latest)$")
+        private val SOURCE_ACTION_REGEX = Regex("^/api/sources/(-?\\d+)/(search|popular|latest|filters|manga)$")
     }
 }

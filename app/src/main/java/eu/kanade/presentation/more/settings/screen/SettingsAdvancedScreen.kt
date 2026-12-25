@@ -559,6 +559,7 @@ object SettingsAdvancedScreen : SearchableSettings {
 
     @Composable
     private fun getLocalApiGroup(): Preference.PreferenceGroup {
+        val context = LocalContext.current
         val localApiPreferences = remember { Injekt.get<eu.kanade.tachiyomi.data.api.LocalApiPreferences>() }
         val localApiServerManager = remember { Injekt.get<eu.kanade.tachiyomi.data.api.LocalApiServerManager>() }
         val enabled by localApiPreferences.enabled().collectAsState()
@@ -566,11 +567,18 @@ object SettingsAdvancedScreen : SearchableSettings {
         val authToken by localApiPreferences.authToken().collectAsState()
         val isRunning by localApiServerManager.isRunning.collectAsState()
         val lastError by localApiServerManager.lastError.collectAsState()
-        val ipAddresses = remember(enabled, isRunning) { localApiServerManager.getDeviceIpAddresses() }
+        var ipAddresses by remember { mutableStateOf<List<String>>(emptyList()) }
+
+        androidx.compose.runtime.LaunchedEffect(enabled, isRunning) {
+            ipAddresses = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                localApiServerManager.getDeviceIpAddresses()
+            }
+        }
 
         val effectivePort = localApiPreferences.parsedPort()
+        val isPortValid = portText.trim().toIntOrNull()?.let { it in 1024..65535 } == true
         val statusSubtitle = when {
-            !enabled -> "Expose library, history, repos, and installed manga sources over local HTTP API"
+            !enabled -> "Expose library, taste profile, repos, and installed manga sources over local HTTP API"
             lastError != null -> "Error: $lastError"
             isRunning -> {
                 val hosts = if (ipAddresses.isEmpty()) {
@@ -594,15 +602,40 @@ object SettingsAdvancedScreen : SearchableSettings {
                 Preference.PreferenceItem.EditTextPreference(
                     preference = localApiPreferences.port(),
                     title = "API server port",
-                    subtitle = "Port $portText (default: ${eu.kanade.tachiyomi.data.api.LocalApiPreferences.DEFAULT_PORT})",
+                    subtitle = if (isPortValid) {
+                        "Active port: $effectivePort (default: ${eu.kanade.tachiyomi.data.api.LocalApiPreferences.DEFAULT_PORT})"
+                    } else {
+                        "Invalid input '$portText' — falling back to port $effectivePort"
+                    },
                 ),
                 Preference.PreferenceItem.EditTextPreference(
                     preference = localApiPreferences.authToken(),
                     title = "API auth token",
                     subtitle = if (authToken.isBlank()) {
-                        "Optional Bearer token (currently disabled)"
+                        "Auto-generated when enabled"
                     } else {
-                        "Bearer token configured (${authToken.length} chars)"
+                        "Bearer token (${authToken.length} chars): ${authToken.take(6)}..."
+                    },
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = "Copy API auth token",
+                    subtitle = "Copy Bearer token to clipboard for MCP configuration",
+                    enabled = authToken.isNotBlank(),
+                    onClick = {
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as? android.content.ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("Aniyomi Local API Token", authToken),
+                        )
+                        context.toast("API token copied")
+                    },
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = "Regenerate API auth token",
+                    subtitle = "Generate a new random 32-char Bearer token",
+                    onClick = {
+                        localApiPreferences.regenerateAuthToken()
+                        context.toast("API token regenerated")
                     },
                 ),
             ),

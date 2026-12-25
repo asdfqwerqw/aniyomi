@@ -215,6 +215,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
     override fun onStart(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStart()
+        Injekt.get<eu.kanade.tachiyomi.data.api.LocalApiServerManager>().onAppForegrounded()
     }
 
     override fun onStop(owner: LifecycleOwner) {

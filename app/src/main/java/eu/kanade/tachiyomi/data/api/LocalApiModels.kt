@@ -15,7 +15,7 @@ data class ApiHealthResponse(
 
 @Serializable
 data class ApiCategory(
-    val id: Long,
+    val id: String,
     val name: String,
     val order: Long,
     val hidden: Boolean,
@@ -23,8 +23,8 @@ data class ApiCategory(
 
 @Serializable
 data class ApiLibraryManga(
-    val id: Long,
-    val sourceId: Long,
+    val id: String,
+    val sourceId: String,
     val sourceName: String,
     val title: String,
     val url: String,
@@ -34,7 +34,7 @@ data class ApiLibraryManga(
     val genres: List<String>,
     val status: Long,
     val thumbnailUrl: String?,
-    val categoryIds: List<Long>,
+    val categoryIds: List<String>,
     val totalChapters: Long,
     val readCount: Long,
     val unreadCount: Long,
@@ -53,8 +53,8 @@ data class ApiLibraryResponse(
 
 @Serializable
 data class ApiChapter(
-    val id: Long,
-    val mangaId: Long,
+    val id: String,
+    val mangaId: String,
     val name: String,
     val url: String,
     val chapterNumber: Double,
@@ -75,9 +75,9 @@ data class ApiMangaDetailResponse(
 
 @Serializable
 data class ApiHistoryItem(
-    val id: Long,
-    val mangaId: Long,
-    val chapterId: Long,
+    val id: String,
+    val mangaId: String,
+    val chapterId: String,
     val title: String,
     val chapterNumber: Double,
     val readAt: Long?,
@@ -96,7 +96,7 @@ data class ApiExtensionRepo(
 
 @Serializable
 data class ApiMangaSource(
-    val id: Long,
+    val id: String,
     val name: String,
     val lang: String,
     val supportsLatest: Boolean,
@@ -118,11 +118,83 @@ data class ApiSourceManga(
 
 @Serializable
 data class ApiSourceSearchResponse(
-    val sourceId: Long,
+    val sourceId: String,
     val sourceName: String,
     val page: Int,
     val hasNextPage: Boolean,
+    val appliedIncludeTags: List<String> = emptyList(),
+    val appliedExcludeTags: List<String> = emptyList(),
     val results: List<ApiSourceManga>,
+)
+
+@Serializable
+data class ApiSourceFilter(
+    val type: String,
+    val name: String,
+    val state: String? = null,
+    val options: List<String> = emptyList(),
+    val children: List<ApiSourceFilter> = emptyList(),
+)
+
+@Serializable
+data class ApiSourceFiltersResponse(
+    val sourceId: String,
+    val sourceName: String,
+    val filters: List<ApiSourceFilter>,
+)
+
+@Serializable
+data class ApiSourceMangaDetailResponse(
+    val sourceId: String,
+    val sourceName: String,
+    val manga: ApiSourceManga,
+)
+
+@Serializable
+data class ApiTagStat(
+    val tag: String,
+    val mangaCount: Int,
+    val totalReadChapters: Long,
+    val score: Double,
+)
+
+@Serializable
+data class ApiAuthorStat(
+    val name: String,
+    val mangaCount: Int,
+    val totalReadChapters: Long,
+)
+
+@Serializable
+data class ApiTasteProfileResponse(
+    val totalLibraryManga: Int,
+    val startedMangaCount: Int,
+    val completedReadMangaCount: Int,
+    val totalReadChapters: Long,
+    val topTags: List<ApiTagStat>,
+    val topAuthors: List<ApiAuthorStat>,
+    val topSources: Map<String, Int>,
+)
+
+@Serializable
+data class ApiReadListItem(
+    val mangaId: String,
+    val sourceId: String,
+    val title: String,
+    val position: Int,
+    val unreadCount: Long,
+    val totalChapters: Long,
+)
+
+@Serializable
+data class ApiReadList(
+    val id: String,
+    val name: String,
+    val color: Int,
+    val itemCount: Int,
+    val totalUnreadCount: Long,
+    val categoryIds: List<String>,
+    val items: List<ApiReadListItem> = emptyList(),
 )
 
 @Serializable

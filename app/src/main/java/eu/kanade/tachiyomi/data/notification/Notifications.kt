@@ -82,6 +82,12 @@ object Notifications {
     const val ID_HTTP_SERVER = -901
 
     /**
+     * Notification channel and ids used for local MCP API server
+     */
+    const val CHANNEL_LOCAL_API = "local_api_server_channel"
+    const val ID_LOCAL_API = -902
+
+    /**
      * Notification channel and ids used for app and extension updates.
      */
     private const val GROUP_APK_UPDATES = "group_apk_updates"
@@ -182,6 +188,10 @@ object Notifications {
                 },
                 buildNotificationChannel(CHANNEL_HTTP_SERVER, IMPORTANCE_LOW) {
                     setName(context.stringResource(AYMR.strings.pref_http_server_name))
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_LOCAL_API, IMPORTANCE_LOW) {
+                    setName("Local API server (MCP)")
                     setShowBadge(false)
                 },
                 buildNotificationChannel(CHANNEL_APP_UPDATE, IMPORTANCE_DEFAULT) {
