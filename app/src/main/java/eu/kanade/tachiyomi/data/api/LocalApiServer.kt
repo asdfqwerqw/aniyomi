@@ -743,12 +743,12 @@ class LocalApiServer(
         return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
-    private inline fun <reified T> jsonResponse(payload: T, status: Response.Status = Response.Status.OK): Response {
+    private inline fun <reified T> jsonResponse(payload: T, status: Response.IStatus = Response.Status.OK): Response {
         val body = json.encodeToString(payload)
         return newFixedLengthResponse(status, "application/json; charset=utf-8", body)
     }
 
-    private fun errorResponse(status: Response.Status, message: String): Response {
+    private fun errorResponse(status: Response.IStatus, message: String): Response {
         return jsonResponse(ApiErrorResponse(error = message), status)
     }
 
