@@ -20,9 +20,9 @@ CREATE INDEX read_list_items_list_pos_idx ON read_list_items(read_list_id, posit
 
 CREATE TRIGGER remove_read_list_item_on_unfavorite
 AFTER UPDATE OF favorite ON mangas
-WHEN OLD.favorite = 1 AND NEW.favorite = 0
+WHEN old.favorite = 1 AND new.favorite = 0
 BEGIN
-    DELETE FROM read_list_items WHERE manga_id = NEW._id;
+    DELETE FROM read_list_items WHERE manga_id = new._id;
     DELETE FROM read_lists
     WHERE NOT EXISTS (
         SELECT 1 FROM read_list_items WHERE read_list_id = read_lists._id
