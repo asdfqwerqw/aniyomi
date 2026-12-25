@@ -34,6 +34,13 @@ class LocalApiServerManager(
     private val getMangaExtensionRepo: GetMangaExtensionRepo,
     private val mangaSourceManager: MangaSourceManager,
     private val getReadLists: tachiyomi.domain.readlist.interactor.GetReadLists,
+    private val createReadList: tachiyomi.domain.readlist.interactor.CreateReadList,
+    private val addMangasToReadList: tachiyomi.domain.readlist.interactor.AddMangasToReadList,
+    private val removeMangaFromReadList: tachiyomi.domain.readlist.interactor.RemoveMangaFromReadList,
+    private val reorderReadListItems: tachiyomi.domain.readlist.interactor.ReorderReadListItems,
+    private val updateReadList: tachiyomi.domain.readlist.interactor.UpdateReadList,
+    private val deleteReadList: tachiyomi.domain.readlist.interactor.DeleteReadList,
+    private val setMangaCategories: tachiyomi.domain.category.manga.interactor.SetMangaCategories,
 ) {
     private var server: LocalApiServer? = null
     private var activePort: Int? = null
@@ -94,6 +101,7 @@ class LocalApiServerManager(
             val newServer = LocalApiServer(
                 portNumber = port,
                 authTokenProvider = { preferences.authToken().get() },
+                allowWriteProvider = { preferences.allowWrite().get() },
                 getLibraryManga = getLibraryManga,
                 getManga = getManga,
                 getMangaCategories = getMangaCategories,
@@ -102,6 +110,13 @@ class LocalApiServerManager(
                 getMangaExtensionRepo = getMangaExtensionRepo,
                 mangaSourceManager = mangaSourceManager,
                 getReadLists = getReadLists,
+                createReadList = createReadList,
+                addMangasToReadList = addMangasToReadList,
+                removeMangaFromReadList = removeMangaFromReadList,
+                reorderReadListItems = reorderReadListItems,
+                updateReadList = updateReadList,
+                deleteReadList = deleteReadList,
+                setMangaCategories = setMangaCategories,
             )
             newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
             server = newServer

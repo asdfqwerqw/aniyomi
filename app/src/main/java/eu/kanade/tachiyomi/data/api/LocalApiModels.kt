@@ -198,6 +198,41 @@ data class ApiReadList(
 )
 
 @Serializable
+data class ApiCreateReadListRequest(
+    val name: String,
+    val mangaIds: List<String>,
+    val color: Int? = null,
+)
+
+@Serializable
+data class ApiAddReadListItemsRequest(
+    val mangaIds: List<String>,
+)
+
+@Serializable
+data class ApiReorderReadListRequest(
+    val orderedMangaIds: List<String>,
+)
+
+@Serializable
+data class ApiUpdateReadListRequest(
+    val name: String? = null,
+    val color: Int? = null,
+)
+
+@Serializable
+data class ApiSetMangaCategoriesRequest(
+    val categoryIds: List<String>,
+)
+
+@Serializable
+data class ApiWriteSuccessResponse(
+    val ok: Boolean,
+    val id: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
 data class ApiErrorResponse(
     val error: String,
 )

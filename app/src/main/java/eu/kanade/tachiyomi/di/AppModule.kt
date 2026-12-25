@@ -250,6 +250,13 @@ class AppModule(val app: Application) : InjektModule {
                 getMangaExtensionRepo = get(),
                 mangaSourceManager = get(),
                 getReadLists = get(),
+                createReadList = get(),
+                addMangasToReadList = get(),
+                removeMangaFromReadList = get(),
+                reorderReadListItems = get(),
+                updateReadList = get(),
+                deleteReadList = get(),
+                setMangaCategories = get(),
             )
         }
 

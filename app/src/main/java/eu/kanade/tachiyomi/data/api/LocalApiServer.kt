@@ -12,6 +12,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
@@ -35,6 +36,7 @@ import kotlin.math.roundToInt
 class LocalApiServer(
     private val portNumber: Int,
     private val authTokenProvider: () -> String,
+    private val allowWriteProvider: () -> Boolean,
     private val getLibraryManga: GetLibraryManga,
     private val getManga: GetManga,
     private val getMangaCategories: GetMangaCategories,
@@ -43,6 +45,13 @@ class LocalApiServer(
     private val getMangaExtensionRepo: GetMangaExtensionRepo,
     private val mangaSourceManager: MangaSourceManager,
     private val getReadLists: tachiyomi.domain.readlist.interactor.GetReadLists,
+    private val createReadList: tachiyomi.domain.readlist.interactor.CreateReadList,
+    private val addMangasToReadList: tachiyomi.domain.readlist.interactor.AddMangasToReadList,
+    private val removeMangaFromReadList: tachiyomi.domain.readlist.interactor.RemoveMangaFromReadList,
+    private val reorderReadListItems: tachiyomi.domain.readlist.interactor.ReorderReadListItems,
+    private val updateReadList: tachiyomi.domain.readlist.interactor.UpdateReadList,
+    private val deleteReadList: tachiyomi.domain.readlist.interactor.DeleteReadList,
+    private val setMangaCategories: tachiyomi.domain.category.manga.interactor.SetMangaCategories,
 ) : NanoHTTPD("0.0.0.0", portNumber) {
 
     private val json = Json {
@@ -64,8 +73,9 @@ class LocalApiServer(
     }
 
     override fun serve(session: IHTTPSession): Response {
-        if (session.method != Method.GET) {
-            return errorResponse(Response.Status.METHOD_NOT_ALLOWED, "Only GET requests are supported")
+        val method = session.method
+        if (method != Method.GET && method != Method.POST && method != Method.PUT && method != Method.DELETE) {
+            return errorResponse(Response.Status.METHOD_NOT_ALLOWED, "Method $method is not supported")
         }
 
         val expectedToken = authTokenProvider().trim()
@@ -76,16 +86,27 @@ class LocalApiServer(
         val path = session.uri.trimEnd('/').ifEmpty { "/" }
         val params = session.parameters
 
+        if (method != Method.GET && !allowWriteProvider()) {
+            return errorResponse(
+                Response.Status.FORBIDDEN,
+                "Write API is disabled. Enable 'Allow write API (MCP)' in Aniyomi Advanced Settings.",
+            )
+        }
+
         return try {
             runBlocking(Dispatchers.IO) {
-                route(path, params)
+                if (method == Method.GET) {
+                    route(path, params)
+                } else {
+                    routeWrite(method, path, session)
+                }
             }
         } catch (e: TimeoutCancellationException) {
             errorResponse(Response.Status.INTERNAL_ERROR, "Upstream source request timed out")
         } catch (e: IllegalArgumentException) {
             errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid request parameter")
         } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e) { "LocalApiServer error handling $path" }
+            logcat(LogPriority.ERROR, e) { "LocalApiServer error handling $method $path" }
             errorResponse(Response.Status.INTERNAL_ERROR, e.message ?: "Internal server error")
         }
     }
@@ -735,11 +756,128 @@ class LocalApiServer(
         }
     }
 
+    private suspend fun routeWrite(method: Method, path: String, session: IHTTPSession): Response {
+        if (method == Method.POST && path == "/api/readlists") {
+            val req = decodeJsonBody<ApiCreateReadListRequest>(session)
+            val name = req.name.trim()
+            if (name.isEmpty()) throw IllegalArgumentException("Read list name cannot be empty")
+            val mangaIds = parseIdList(req.mangaIds, "mangaIds")
+            if (mangaIds.isEmpty()) throw IllegalArgumentException("mangaIds cannot be empty")
+            val id = createReadList.await(
+                name = name,
+                color = req.color ?: tachiyomi.domain.readlist.model.ReadList.DEFAULT_COLOR,
+                mangaIds = mangaIds,
+            )
+            return jsonResponse(
+                ApiWriteSuccessResponse(ok = true, id = id.toString(), message = "Read list created"),
+                Response.Status.CREATED,
+            )
+        }
+
+        val addItemsMatch = READ_LIST_ITEMS_REGEX.matchEntire(path)
+        if (method == Method.POST && addItemsMatch != null) {
+            val readListId = addItemsMatch.groupValues[1].toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid readListId")
+            val req = decodeJsonBody<ApiAddReadListItemsRequest>(session)
+            val mangaIds = parseIdList(req.mangaIds, "mangaIds")
+            if (mangaIds.isEmpty()) throw IllegalArgumentException("mangaIds cannot be empty")
+            if (getReadLists.awaitById(readListId) == null) {
+                return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            }
+            addMangasToReadList.await(readListId, mangaIds)
+            return jsonResponse(ApiWriteSuccessResponse(ok = true, id = readListId.toString(), message = "Items added"))
+        }
+
+        val reorderMatch = READ_LIST_ORDER_REGEX.matchEntire(path)
+        if (method == Method.PUT && reorderMatch != null) {
+            val readListId = reorderMatch.groupValues[1].toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid readListId")
+            val req = decodeJsonBody<ApiReorderReadListRequest>(session)
+            val orderedIds = parseIdList(req.orderedMangaIds, "orderedMangaIds")
+            if (orderedIds.isEmpty()) throw IllegalArgumentException("orderedMangaIds cannot be empty")
+            if (getReadLists.awaitById(readListId) == null) {
+                return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            }
+            reorderReadListItems.await(readListId, orderedIds)
+            return jsonResponse(ApiWriteSuccessResponse(ok = true, id = readListId.toString(), message = "Order updated"))
+        }
+
+        val readListDetailMatch = READ_LIST_DETAIL_REGEX.matchEntire(path)
+        if (readListDetailMatch != null) {
+            val readListId = readListDetailMatch.groupValues[1].toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid readListId")
+            if (getReadLists.awaitById(readListId) == null) {
+                return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            }
+            if (method == Method.PUT) {
+                val req = decodeJsonBody<ApiUpdateReadListRequest>(session)
+                if (req.name == null && req.color == null) {
+                    throw IllegalArgumentException("At least one of 'name' or 'color' must be provided")
+                }
+                if (req.name != null && req.name.trim().isEmpty()) {
+                    throw IllegalArgumentException("Read list name cannot be empty")
+                }
+                updateReadList.await(id = readListId, name = req.name, color = req.color)
+                return jsonResponse(ApiWriteSuccessResponse(ok = true, id = readListId.toString(), message = "Read list updated"))
+            }
+            if (method == Method.DELETE) {
+                deleteReadList.await(readListId)
+                return jsonResponse(ApiWriteSuccessResponse(ok = true, id = readListId.toString(), message = "Read list deleted"))
+            }
+        }
+
+        val removeItemMatch = READ_LIST_SINGLE_ITEM_REGEX.matchEntire(path)
+        if (method == Method.DELETE && removeItemMatch != null) {
+            val mangaId = removeItemMatch.groupValues[2].toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid mangaId")
+            removeMangaFromReadList.await(mangaId)
+            return jsonResponse(ApiWriteSuccessResponse(ok = true, id = mangaId.toString(), message = "Manga removed from read list"))
+        }
+
+        val categoriesMatch = LIBRARY_CATEGORIES_REGEX.matchEntire(path)
+        if (method == Method.PUT && categoriesMatch != null) {
+            val mangaId = categoriesMatch.groupValues[1].toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid mangaId")
+            val manga = getManga.await(mangaId)?.takeIf { it.favorite }
+                ?: return errorResponse(Response.Status.NOT_FOUND, "Manga not found in library")
+            val req = decodeJsonBody<ApiSetMangaCategoriesRequest>(session)
+            val categoryIds = parseIdList(req.categoryIds, "categoryIds")
+            setMangaCategories.await(manga.id, categoryIds)
+            return jsonResponse(ApiWriteSuccessResponse(ok = true, id = manga.id.toString(), message = "Categories updated"))
+        }
+
+        return errorResponse(Response.Status.NOT_FOUND, "Write endpoint not found: $method $path")
+    }
+
+    private inline fun <reified T> decodeJsonBody(session: IHTTPSession): T {
+        val files = HashMap<String, String>()
+        session.parseBody(files)
+        val rawBody = files["postData"]
+            ?: files["content"]?.let { java.io.File(it).takeIf { f -> f.exists() }?.readText() }
+            ?: throw IllegalArgumentException("Missing JSON request body")
+        return try {
+            json.decodeFromString<T>(rawBody)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Invalid JSON body: ${e.message}")
+        }
+    }
+
+    private fun parseIdList(ids: List<String>, fieldName: String): List<Long> {
+        return ids.map { raw ->
+            raw.trim().toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid integer ID in '$fieldName': $raw")
+        }.distinct()
+    }
+
     companion object {
         private const val MAX_WORKERS = 8
         private const val SOURCE_TIMEOUT_MS = 20_000L
         private val LIBRARY_DETAIL_REGEX = Regex("^/api/library/(\\d+)(/chapters)?$")
+        private val LIBRARY_CATEGORIES_REGEX = Regex("^/api/library/(\\d+)/categories$")
         private val READ_LIST_DETAIL_REGEX = Regex("^/api/readlists/(\\d+)$")
+        private val READ_LIST_ITEMS_REGEX = Regex("^/api/readlists/(\\d+)/items$")
+        private val READ_LIST_SINGLE_ITEM_REGEX = Regex("^/api/readlists/(\\d+)/items/(\\d+)$")
+        private val READ_LIST_ORDER_REGEX = Regex("^/api/readlists/(\\d+)/order$")
         private val SOURCE_ACTION_REGEX = Regex("^/api/sources/(-?\\d+)/(search|popular|latest|filters|manga)$")
     }
 }

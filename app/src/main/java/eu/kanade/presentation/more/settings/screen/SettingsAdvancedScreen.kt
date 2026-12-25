@@ -599,6 +599,11 @@ object SettingsAdvancedScreen : SearchableSettings {
                     title = "Enable local HTTP API server",
                     subtitle = statusSubtitle,
                 ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = localApiPreferences.allowWrite(),
+                    title = "Allow write API (MCP)",
+                    subtitle = "Allow MCP client to create/edit/reorder Read Lists and update manga categories",
+                ),
                 Preference.PreferenceItem.EditTextPreference(
                     preference = localApiPreferences.port(),
                     title = "API server port",

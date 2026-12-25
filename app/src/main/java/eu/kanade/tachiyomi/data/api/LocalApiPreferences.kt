@@ -12,6 +12,8 @@ class LocalApiPreferences(
 
     fun authToken() = preferenceStore.getString("local_api_auth_token", "")
 
+    fun allowWrite() = preferenceStore.getBoolean("local_api_allow_write", false)
+
     fun parsedPort(): Int = port().get().trim().toIntOrNull()?.takeIf { it in 1024..65535 } ?: DEFAULT_PORT
 
     @Synchronized
