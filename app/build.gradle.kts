@@ -82,7 +82,7 @@ android {
         create("preview") {
             initWith(release)
 
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = ".mcp"
 
             versionNameSuffix = debug.versionNameSuffix
             signingConfig = debug.signingConfig
