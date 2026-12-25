@@ -1,6 +1,5 @@
 package eu.kanade.presentation.library.manga
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.items
@@ -44,43 +43,46 @@ internal fun MangaLibraryComfortableGrid(
         ) { libraryItem ->
             val manga = libraryItem.libraryManga.manga
             val readList = libraryItem.readList
-            Box {
-                EntryComfortableGridItem(
-                    isSelected = !libraryItem.isReadList && selection.fastAny { it.id == libraryItem.libraryManga.id },
-                    title = libraryItem.displayTitle,
-                    coverData = MangaCover(
-                        mangaId = manga.id,
-                        sourceId = manga.source,
-                        isMangaFavorite = manga.favorite,
-                        url = readList?.customCoverPath?.let { "file://$it" } ?: manga.thumbnailUrl,
-                        lastModified = manga.coverLastModified,
-                    ),
-                    coverBadgeStart = {
-                        DownloadsBadge(count = libraryItem.downloadCount)
-                        UnviewedBadge(count = libraryItem.unreadCount)
-                    },
-                    coverBadgeEnd = {
-                        LanguageBadge(
-                            isLocal = libraryItem.isLocal,
-                            sourceLanguage = libraryItem.sourceLanguage,
-                        )
-                    },
-                    onLongClick = { onLongClick(libraryItem) },
-                    onClick = { onClick(libraryItem) },
-                    onClickContinueViewing = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
-                        { onClickContinueReading(libraryItem) }
-                    } else {
-                        null
-                    },
-                )
-                if (readList != null) {
-                    ReadListColorStripe(
-                        colorArgb = readList.color,
-                        stripeWidth = 8.dp,
-                        startOffset = 6.dp,
+            val customCover = readList?.customCoverPath
+            EntryComfortableGridItem(
+                isSelected = !libraryItem.isReadList && selection.fastAny { it.id == libraryItem.libraryManga.id },
+                title = libraryItem.displayTitle,
+                coverData = MangaCover(
+                    mangaId = if (customCover != null) -readList.id else manga.id,
+                    sourceId = manga.source,
+                    isMangaFavorite = manga.favorite,
+                    url = customCover?.let { "file://$it" } ?: manga.thumbnailUrl,
+                    lastModified = if (customCover != null) readList.readList.updatedAt else manga.coverLastModified,
+                ),
+                coverBadgeStart = {
+                    DownloadsBadge(count = libraryItem.downloadCount)
+                    UnviewedBadge(count = libraryItem.unreadCount)
+                },
+                coverBadgeEnd = {
+                    LanguageBadge(
+                        isLocal = libraryItem.isLocal,
+                        sourceLanguage = libraryItem.sourceLanguage,
                     )
-                }
-            }
+                },
+                coverOverlay = if (readList != null) {
+                    {
+                        ReadListColorStripe(
+                            colorArgb = readList.color,
+                            stripeWidth = 8.dp,
+                            startOffset = 6.dp,
+                        )
+                    }
+                } else {
+                    null
+                },
+                onLongClick = { onLongClick(libraryItem) },
+                onClick = { onClick(libraryItem) },
+                onClickContinueViewing = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
+                    { onClickContinueReading(libraryItem) }
+                } else {
+                    null
+                },
+            )
         }
     }
 }

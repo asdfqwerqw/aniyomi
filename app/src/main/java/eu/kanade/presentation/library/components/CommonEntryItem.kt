@@ -80,6 +80,7 @@ fun EntryCompactGridItem(
     coverAlpha: Float = 1f,
     coverBadgeStart: @Composable (RowScope.() -> Unit)? = null,
     coverBadgeEnd: @Composable (RowScope.() -> Unit)? = null,
+    coverOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     GridItemSelectable(
         isSelected = isSelected,
@@ -95,6 +96,7 @@ fun EntryCompactGridItem(
                     data = coverData,
                 )
             },
+            coverOverlay = coverOverlay,
             badgesStart = coverBadgeStart,
             badgesEnd = coverBadgeEnd,
             content = {
@@ -186,6 +188,7 @@ fun EntryComfortableGridItem(
     coverBadgeStart: (@Composable RowScope.() -> Unit)? = null,
     coverBadgeEnd: (@Composable RowScope.() -> Unit)? = null,
     onClickContinueViewing: (() -> Unit)? = null,
+    coverOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     GridItemSelectable(
         isSelected = isSelected,
@@ -202,6 +205,7 @@ fun EntryComfortableGridItem(
                         data = coverData,
                     )
                 },
+                coverOverlay = coverOverlay,
                 badgesStart = coverBadgeStart,
                 badgesEnd = coverBadgeEnd,
                 content = {
@@ -235,6 +239,7 @@ fun EntryComfortableGridItem(
 private fun EntryGridCover(
     modifier: Modifier = Modifier,
     cover: @Composable BoxScope.() -> Unit = {},
+    coverOverlay: (@Composable BoxScope.() -> Unit)? = null,
     badgesStart: (@Composable RowScope.() -> Unit)? = null,
     badgesEnd: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable (BoxScope.() -> Unit)? = null,
@@ -245,6 +250,7 @@ private fun EntryGridCover(
             .aspectRatio(ItemCover.Book.ratio),
     ) {
         cover()
+        coverOverlay?.invoke(this)
         content?.invoke(this)
         if (badgesStart != null) {
             BadgeGroup(
@@ -342,6 +348,7 @@ fun EntryListItem(
     entries: Int = 0,
     containerHeight: Int = 0,
     modifier: Modifier = Modifier,
+    coverOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -362,12 +369,19 @@ fun EntryListItem(
             .padding(horizontal = 16.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ItemCover.Book(
+        Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .alpha(coverAlpha),
-            data = coverData,
-        )
+                .aspectRatio(ItemCover.Book.ratio),
+        ) {
+            ItemCover.Book(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .alpha(coverAlpha),
+                data = coverData,
+            )
+            coverOverlay?.invoke(this)
+        }
         Text(
             text = title,
             modifier = Modifier

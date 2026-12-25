@@ -2,11 +2,11 @@ package eu.kanade.tachiyomi.data.backup.restore.restorers
 
 import eu.kanade.tachiyomi.data.backup.models.BackupReadList
 import tachiyomi.domain.entries.manga.repository.MangaRepository
+import tachiyomi.domain.readlist.interactor.AddMangasToReadList
 import tachiyomi.domain.readlist.interactor.CreateReadList
 import tachiyomi.domain.readlist.interactor.GetReadLists
-import tachiyomi.domain.readlist.interactor.UpdateReadList
-import tachiyomi.domain.readlist.interactor.AddMangasToReadList
 import tachiyomi.domain.readlist.interactor.ReorderReadListItems
+import tachiyomi.domain.readlist.interactor.UpdateReadList
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -21,8 +21,6 @@ class ReadListBackupRestorer(
     suspend operator fun invoke(backupReadLists: List<BackupReadList>) {
         if (backupReadLists.isEmpty()) return
 
-        val existingByName = getReadLists.awaitAll().associateBy { it.name.lowercase() }
-
         for (backupList in backupReadLists) {
             val resolvedMangaIds = backupList.items
                 .sortedBy { it.position }
@@ -35,11 +33,22 @@ class ReadListBackupRestorer(
 
             if (resolvedMangaIds.isEmpty()) continue
 
-            val existing = existingByName[backupList.name.trim().lowercase()]
+            // Re-query latest DB state on every iteration so lists deleted by deleteEmptyReadLists()
+            // during earlier iterations never cause stale FOREIGN KEY constraint failures.
+            val normalizedName = backupList.name.trim().lowercase()
+            val existing = getReadLists.awaitAll()
+                .firstOrNull { it.name.trim().lowercase() == normalizedName }
+
             if (existing != null) {
                 updateReadList.await(id = existing.id, color = backupList.color)
                 addMangasToReadList.await(existing.id, resolvedMangaIds)
-                reorderReadListItems.await(existing.id, resolvedMangaIds)
+                // Preserve backup order first, followed by any remaining local items so positions stay unique
+                val updated = getReadLists.awaitById(existing.id)
+                val remainingIds = updated?.items
+                    ?.map { it.id }
+                    ?.filterNot { it in resolvedMangaIds }
+                    .orEmpty()
+                reorderReadListItems.await(existing.id, resolvedMangaIds + remainingIds)
             } else {
                 createReadList.await(
                     name = backupList.name,

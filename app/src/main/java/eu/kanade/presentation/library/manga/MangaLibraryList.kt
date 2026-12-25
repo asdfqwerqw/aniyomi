@@ -1,6 +1,5 @@
 package eu.kanade.presentation.library.manga
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,43 +53,46 @@ internal fun MangaLibraryList(
         ) { libraryItem ->
             val manga = libraryItem.libraryManga.manga
             val readList = libraryItem.readList
-            Box {
-                EntryListItem(
-                    isSelected = !libraryItem.isReadList && selection.fastAny { it.id == libraryItem.libraryManga.id },
-                    title = libraryItem.displayTitle,
-                    coverData = MangaCover(
-                        mangaId = manga.id,
-                        sourceId = manga.source,
-                        isMangaFavorite = manga.favorite,
-                        url = readList?.customCoverPath?.let { "file://$it" } ?: manga.thumbnailUrl,
-                        lastModified = manga.coverLastModified,
-                    ),
-                    badge = {
-                        DownloadsBadge(count = libraryItem.downloadCount)
-                        UnviewedBadge(count = libraryItem.unreadCount)
-                        LanguageBadge(
-                            isLocal = libraryItem.isLocal,
-                            sourceLanguage = libraryItem.sourceLanguage,
-                        )
-                    },
-                    onLongClick = { onLongClick(libraryItem) },
-                    onClick = { onClick(libraryItem) },
-                    onClickContinueViewing = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
-                        { onClickContinueReading(libraryItem) }
-                    } else {
-                        null
-                    },
-                    entries = entries,
-                    containerHeight = containerHeight,
-                )
-                if (readList != null) {
-                    ReadListColorStripe(
-                        colorArgb = readList.color,
-                        stripeWidth = 6.dp,
-                        startOffset = 4.dp,
+            val customCover = readList?.customCoverPath
+            EntryListItem(
+                isSelected = !libraryItem.isReadList && selection.fastAny { it.id == libraryItem.libraryManga.id },
+                title = libraryItem.displayTitle,
+                coverData = MangaCover(
+                    mangaId = if (customCover != null) -readList.id else manga.id,
+                    sourceId = manga.source,
+                    isMangaFavorite = manga.favorite,
+                    url = customCover?.let { "file://$it" } ?: manga.thumbnailUrl,
+                    lastModified = if (customCover != null) readList.readList.updatedAt else manga.coverLastModified,
+                ),
+                badge = {
+                    DownloadsBadge(count = libraryItem.downloadCount)
+                    UnviewedBadge(count = libraryItem.unreadCount)
+                    LanguageBadge(
+                        isLocal = libraryItem.isLocal,
+                        sourceLanguage = libraryItem.sourceLanguage,
                     )
-                }
-            }
+                },
+                coverOverlay = if (readList != null) {
+                    {
+                        ReadListColorStripe(
+                            colorArgb = readList.color,
+                            stripeWidth = 6.dp,
+                            startOffset = 4.dp,
+                        )
+                    }
+                } else {
+                    null
+                },
+                onLongClick = { onLongClick(libraryItem) },
+                onClick = { onClick(libraryItem) },
+                onClickContinueViewing = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
+                    { onClickContinueReading(libraryItem) }
+                } else {
+                    null
+                },
+                entries = entries,
+                containerHeight = containerHeight,
+            )
         }
     }
 }

@@ -115,6 +115,12 @@ class ReadListScreen(
 
         val readList = state.readList
 
+        androidx.compose.runtime.LaunchedEffect(state.isLoading, readList) {
+            if (!state.isLoading && readList == null) {
+                navigator.pop()
+            }
+        }
+
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -214,8 +220,13 @@ class ReadListScreen(
                 return@Scaffold
             }
 
-            val coverModel: Any? = readList.customCoverPath?.let { File(it) }
-                ?: readList.firstManga?.manga?.asMangaCover()
+            val coverModel: Any? = readList.customCoverPath?.let { path ->
+                coil3.request.ImageRequest.Builder(context)
+                    .data(File(path))
+                    .memoryCacheKey("readlist_${readList.id}_${readList.readList.updatedAt}")
+                    .diskCacheKey("readlist_${readList.id}_${readList.readList.updatedAt}")
+                    .build()
+            } ?: readList.firstManga?.manga?.asMangaCover()
 
             LazyColumn(
                 modifier = Modifier
@@ -527,8 +538,14 @@ private fun ReadListCoverDialog(
     onResetCover: () -> Unit,
     onShare: () -> Unit,
 ) {
-    val coverModel: Any? = readList.customCoverPath?.let { File(it) }
-        ?: readList.firstManga?.manga?.asMangaCover()
+    val context = LocalContext.current
+    val coverModel: Any? = readList.customCoverPath?.let { path ->
+        coil3.request.ImageRequest.Builder(context)
+            .data(File(path))
+            .memoryCacheKey("readlist_${readList.id}_${readList.readList.updatedAt}")
+            .diskCacheKey("readlist_${readList.id}_${readList.readList.updatedAt}")
+            .build()
+    } ?: readList.firstManga?.manga?.asMangaCover()
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(

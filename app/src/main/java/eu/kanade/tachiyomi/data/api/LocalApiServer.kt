@@ -663,12 +663,10 @@ class LocalApiServer(
 
     private fun isAuthorized(session: IHTTPSession, expectedToken: String): Boolean {
         val authHeader = session.headers["authorization"] ?: session.headers["Authorization"]
-        val candidate = when {
-            authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true) ->
-                authHeader.substring(7).trim()
-            else -> session.parameters.firstParam("token")?.trim()
-        } ?: return false
-
+        if (authHeader == null || !authHeader.startsWith("Bearer ", ignoreCase = true)) {
+            return false
+        }
+        val candidate = authHeader.substring(7).trim()
         return MessageDigest.isEqual(
             candidate.toByteArray(StandardCharsets.UTF_8),
             expectedToken.toByteArray(StandardCharsets.UTF_8),

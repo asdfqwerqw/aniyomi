@@ -145,8 +145,8 @@ class ReadListScreenModel(
 
         var fallbackFirst: Pair<Long, Long>? = null
         for (item in items) {
-            val chapters = getChaptersByMangaId.await(item.id)
-                .sortedByDescending { it.sourceOrder }
+            val chapters = getChaptersByMangaId.await(item.id, applyScanlatorFilter = true)
+                .sortedWith(tachiyomi.domain.items.chapter.service.getChapterSort(item.manga, sortDescending = false))
             if (fallbackFirst == null && chapters.isNotEmpty()) {
                 fallbackFirst = item.id to chapters.first().id
             }

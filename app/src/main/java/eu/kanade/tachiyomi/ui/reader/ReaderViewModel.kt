@@ -150,8 +150,8 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private var loader: ChapterLoader? = null
 
-    private val loadersByMangaId = mutableMapOf<Long, ChapterLoader>()
-    private val chapterMangaMap = mutableMapOf<Long, Manga>()
+    private val loadersByMangaId = java.util.concurrent.ConcurrentHashMap<Long, ChapterLoader>()
+    private val chapterMangaMap = java.util.concurrent.ConcurrentHashMap<Long, Manga>()
 
     /**
      * The time the chapter was started reading
@@ -166,7 +166,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private var chapterList: List<ReaderChapter> = emptyList()
 
     private fun getOrCreateLoader(targetManga: Manga): ChapterLoader {
-        return loadersByMangaId.getOrPut(targetManga.id) {
+        return loadersByMangaId.computeIfAbsent(targetManga.id) {
             val context = Injekt.get<Application>()
             val source = sourceManager.getOrStub(targetManga.source)
             ChapterLoader(context, downloadManager, downloadProvider, targetManga, source)
@@ -176,11 +176,14 @@ class ReaderViewModel @JvmOverloads constructor(
     private suspend fun buildChapterListForManga(
         targetManga: Manga,
         targetChapterId: Long?,
+        preferLast: Boolean = false,
     ): List<ReaderChapter> {
-        val chapters = getChaptersByMangaId.await(targetManga.id, applyScanlatorFilter = true)
-        if (chapters.isEmpty()) return emptyList()
+        val rawChapters = getChaptersByMangaId.await(targetManga.id, applyScanlatorFilter = true)
+        if (rawChapters.isEmpty()) return emptyList()
+        val chapters = rawChapters.sortedWith(getChapterSort(targetManga, sortDescending = false))
 
-        val selectedChapter = targetChapterId?.let { id -> chapters.find { it.id == id } } ?: chapters.first()
+        val selectedChapter = targetChapterId?.let { id -> chapters.find { it.id == id } }
+            ?: if (preferLast) chapters.last() else chapters.first()
 
         val chaptersForReader = when {
             (readerPreferences.skipRead().get() || readerPreferences.skipFiltered().get()) -> {
@@ -260,7 +263,7 @@ class ReaderViewModel @JvmOverloads constructor(
             readList.items.getOrNull(idx - 1)?.manga
         } ?: return null
 
-        val targetChapters = buildChapterListForManga(targetBook, targetChapterId = null)
+        val targetChapters = buildChapterListForManga(targetBook, targetChapterId = null, preferLast = !next)
         if (targetChapters.isEmpty()) return null
         getOrCreateLoader(targetBook)
         return if (next) targetChapters.first() else targetChapters.last()
@@ -442,6 +445,9 @@ class ReaderViewModel @JvmOverloads constructor(
         val activeLoader = targetManga?.let { getOrCreateLoader(it) } ?: loader ?: return
 
         logcat { "Loading adjacent ${chapter.chapter.url}" }
+
+        flushReadTimer()
+        restartReadTimer()
 
         mutableState.update { it.copy(isLoadingAdjacentChapter = true) }
         try {

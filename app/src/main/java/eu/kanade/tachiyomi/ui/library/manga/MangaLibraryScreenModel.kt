@@ -288,23 +288,25 @@ class MangaLibraryScreenModel(
                     sortAlphabetically(i1, i2)
                 }
                 MangaLibrarySort.Type.LastRead -> {
-                    i1.libraryManga.lastRead.compareTo(i2.libraryManga.lastRead)
+                    i1.effectiveLastRead.compareTo(i2.effectiveLastRead)
                 }
                 MangaLibrarySort.Type.LastUpdate -> {
                     i1.libraryManga.manga.lastUpdate.compareTo(i2.libraryManga.manga.lastUpdate)
                 }
                 MangaLibrarySort.Type.UnreadCount -> when {
                     // Ensure unread content comes first
-                    i1.libraryManga.unreadCount == i2.libraryManga.unreadCount -> 0
-                    i1.libraryManga.unreadCount == 0L -> if (this.isAscending) 1 else -1
-                    i2.libraryManga.unreadCount == 0L -> if (this.isAscending) -1 else 1
-                    else -> i1.libraryManga.unreadCount.compareTo(i2.libraryManga.unreadCount)
+                    i1.effectiveUnreadCount == i2.effectiveUnreadCount -> 0
+                    i1.effectiveUnreadCount == 0L -> if (this.isAscending) 1 else -1
+                    i2.effectiveUnreadCount == 0L -> if (this.isAscending) -1 else 1
+                    else -> i1.effectiveUnreadCount.compareTo(i2.effectiveUnreadCount)
                 }
                 MangaLibrarySort.Type.TotalChapters -> {
-                    i1.libraryManga.totalChapters.compareTo(i2.libraryManga.totalChapters)
+                    i1.effectiveTotalChapters.compareTo(i2.effectiveTotalChapters)
                 }
                 MangaLibrarySort.Type.LatestChapter -> {
-                    i1.libraryManga.latestUpload.compareTo(i2.libraryManga.latestUpload)
+                    val l1 = i1.readList?.latestUpload ?: i1.libraryManga.latestUpload
+                    val l2 = i2.readList?.latestUpload ?: i2.libraryManga.latestUpload
+                    l1.compareTo(l2)
                 }
                 MangaLibrarySort.Type.ChapterFetchDate -> {
                     i1.libraryManga.chapterFetchedAt.compareTo(i2.libraryManga.chapterFetchedAt)

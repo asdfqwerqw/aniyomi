@@ -12,6 +12,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
@@ -21,13 +26,14 @@ class LocalApiForegroundService : Service() {
 
     private val preferences: LocalApiPreferences by lazy { Injekt.get() }
     private val serverManager: LocalApiServerManager by lazy { Injekt.get() }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             preferences.enabled().set(false)
-            serverManager.stop()
+            serviceScope.launch { serverManager.stop() }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -40,19 +46,29 @@ class LocalApiForegroundService : Service() {
             0
         }
 
-        ServiceCompat.startForeground(
-            this,
-            Notifications.ID_LOCAL_API,
-            notification,
-            serviceType,
-        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                Notifications.ID_LOCAL_API,
+                notification,
+                serviceType,
+            )
+        } catch (e: IllegalStateException) {
+            logcat(LogPriority.WARN, e) { "Failed to promote LocalApiForegroundService to foreground" }
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
-        serverManager.ensureStarted(port)
+        serviceScope.launch {
+            serverManager.ensureStarted(port)
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
-        serverManager.stop()
+        val manager = serverManager
+        CoroutineScope(Dispatchers.IO).launch { manager.stop() }
+        serviceScope.cancel()
         super.onDestroy()
     }
 
