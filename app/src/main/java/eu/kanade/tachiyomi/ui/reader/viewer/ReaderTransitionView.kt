@@ -29,19 +29,25 @@ class ReaderTransitionView @JvmOverloads constructor(context: Context, attrs: At
 
     fun bind(transition: ChapterTransition, downloadManager: MangaDownloadManager, manga: Manga?) {
         data = if (manga != null) {
+            val goingToChapter = transition.to?.chapter
+            val isCrossBook = goingToChapter != null && goingToChapter.manga_id != manga.id
             Data(
                 transition = transition,
                 currChapterDownloaded = transition.from.pageLoader?.isLocal == true,
-                goingToChapterDownloaded = manga.isLocal() ||
-                    transition.to?.chapter?.let { goingToChapter ->
-                        downloadManager.isChapterDownloaded(
-                            chapterName = goingToChapter.name,
-                            chapterScanlator = goingToChapter.scanlator,
-                            mangaTitle = manga.title,
-                            sourceId = manga.source,
-                            skipCache = true,
-                        )
-                    } ?: false,
+                goingToChapterDownloaded = if (isCrossBook) {
+                    transition.to?.pageLoader?.isLocal == true
+                } else {
+                    manga.isLocal() ||
+                        goingToChapter?.let {
+                            downloadManager.isChapterDownloaded(
+                                chapterName = it.name,
+                                chapterScanlator = it.scanlator,
+                                mangaTitle = manga.title,
+                                sourceId = manga.source,
+                                skipCache = true,
+                            )
+                        } ?: false
+                },
             )
         } else {
             null

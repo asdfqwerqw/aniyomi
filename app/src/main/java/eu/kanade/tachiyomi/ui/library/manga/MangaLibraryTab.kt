@@ -156,7 +156,12 @@ data object MangaLibraryTab : Tab {
                         scope.launch {
                             val randomItem = screenModel.getRandomLibraryItemForCurrentCategory()
                             if (randomItem != null) {
-                                navigator.push(MangaScreen(randomItem.libraryManga.manga.id))
+                                val rl = randomItem.readList
+                                if (rl != null) {
+                                    navigator.push(eu.kanade.tachiyomi.ui.readlist.ReadListScreen(rl.id))
+                                } else {
+                                    navigator.push(MangaScreen(randomItem.libraryManga.manga.id))
+                                }
                             } else {
                                 snackbarHostState.showSnackbar(
                                     context.stringResource(MR.strings.information_no_entries_found),
@@ -180,6 +185,7 @@ data object MangaLibraryTab : Tab {
                         .takeIf { state.selection.fastAll { !it.manga.isLocal() } },
                     onDeleteClicked = screenModel::openDeleteMangaDialog,
                     isManga = true,
+                    onAddToReadListClicked = screenModel::openAddToReadListDialog,
                 )
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -211,9 +217,10 @@ data object MangaLibraryTab : Tab {
                         showPageTabs = state.showCategoryTabs || !state.searchQuery.isNullOrEmpty(),
                         onChangeCurrentPage = { screenModel.activeCategoryIndex = it },
                         onMangaClicked = { navigator.push(MangaScreen(it)) },
-                        onContinueReadingClicked = { it: LibraryManga ->
+                        onReadListClicked = { navigator.push(eu.kanade.tachiyomi.ui.readlist.ReadListScreen(it)) },
+                        onContinueReadingClicked = { item: MangaLibraryItem ->
                             scope.launchIO {
-                                val chapter = screenModel.getNextUnreadChapter(it.manga)
+                                val chapter = screenModel.getNextUnreadChapterForItem(item)
                                 if (chapter != null) {
                                     context.startActivity(
                                         ReaderActivity.newIntent(
@@ -291,6 +298,19 @@ data object MangaLibraryTab : Tab {
                         screenModel.clearSelection()
                     },
                     isManga = true,
+                )
+            }
+            is MangaLibraryScreenModel.Dialog.AddToReadList -> {
+                eu.kanade.presentation.readlist.AddToReadListDialog(
+                    existingLists = dialog.existingLists,
+                    selectedCount = dialog.mangaIds.size,
+                    onDismissRequest = onDismissRequest,
+                    onSelectExisting = { readListId ->
+                        screenModel.addSelectionToReadList(readListId)
+                    },
+                    onCreateNew = { name, color ->
+                        screenModel.createReadListFromSelection(name, color)
+                    },
                 )
             }
             null -> {}

@@ -103,6 +103,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val setMangaViewerFlags: SetMangaViewerFlags = Injekt.get(),
     private val getIncognitoState: GetMangaIncognitoState = Injekt.get(),
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
+    private val getReadListByMangaId: tachiyomi.domain.readlist.interactor.GetReadListByMangaId = Injekt.get(),
 ) : ViewModel() {
 
     private val mutableState = MutableStateFlow(State())
@@ -116,6 +117,15 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     val manga: Manga?
         get() = state.value.manga
+
+    /**
+     * The manga id of the currently loaded book. Used to restore from process kill across Read List books.
+     */
+    private var savedMangaId = savedState.get<Long>("manga_id") ?: -1L
+        set(value) {
+            savedState["manga_id"] = value
+            field = value
+        }
 
     /**
      * The chapter id of the currently loaded chapter. Used to restore from process kill.
@@ -140,6 +150,9 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private var loader: ChapterLoader? = null
 
+    private val loadersByMangaId = mutableMapOf<Long, ChapterLoader>()
+    private val chapterMangaMap = mutableMapOf<Long, Manga>()
+
     /**
      * The time the chapter was started reading
      */
@@ -148,15 +161,26 @@ class ReaderViewModel @JvmOverloads constructor(
     private var chapterToDownload: MangaDownload? = null
 
     /**
-     * Chapter list for the active manga. It's retrieved lazily and should be accessed for the first
-     * time in a background thread to avoid blocking the UI.
+     * Chapter list for the active manga. Updated when switching books in a Read List.
      */
-    private val chapterList by lazy {
-        val manga = manga!!
-        val chapters = runBlocking { getChaptersByMangaId.await(manga.id, applyScanlatorFilter = true) }
+    private var chapterList: List<ReaderChapter> = emptyList()
 
-        val selectedChapter = chapters.find { it.id == chapterId }
-            ?: error("Requested chapter of id $chapterId not found in chapter list")
+    private fun getOrCreateLoader(targetManga: Manga): ChapterLoader {
+        return loadersByMangaId.getOrPut(targetManga.id) {
+            val context = Injekt.get<Application>()
+            val source = sourceManager.getOrStub(targetManga.source)
+            ChapterLoader(context, downloadManager, downloadProvider, targetManga, source)
+        }
+    }
+
+    private suspend fun buildChapterListForManga(
+        targetManga: Manga,
+        targetChapterId: Long?,
+    ): List<ReaderChapter> {
+        val chapters = getChaptersByMangaId.await(targetManga.id, applyScanlatorFilter = true)
+        if (chapters.isEmpty()) return emptyList()
+
+        val selectedChapter = targetChapterId?.let { id -> chapters.find { it.id == id } } ?: chapters.first()
 
         val chaptersForReader = when {
             (readerPreferences.skipRead().get() || readerPreferences.skipFiltered().get()) -> {
@@ -164,36 +188,36 @@ class ReaderViewModel @JvmOverloads constructor(
                     when {
                         readerPreferences.skipRead().get() && it.read -> true
                         readerPreferences.skipFiltered().get() -> {
-                            (manga.unreadFilterRaw == Manga.CHAPTER_SHOW_READ && !it.read) ||
-                                (manga.unreadFilterRaw == Manga.CHAPTER_SHOW_UNREAD && it.read) ||
+                            (targetManga.unreadFilterRaw == Manga.CHAPTER_SHOW_READ && !it.read) ||
+                                (targetManga.unreadFilterRaw == Manga.CHAPTER_SHOW_UNREAD && it.read) ||
                                 (
-                                    manga.downloadedFilterRaw ==
+                                    targetManga.downloadedFilterRaw ==
                                         Manga.CHAPTER_SHOW_DOWNLOADED &&
                                         !downloadManager.isChapterDownloaded(
                                             it.name,
                                             it.scanlator,
-                                            manga.title,
-                                            manga.source,
+                                            targetManga.title,
+                                            targetManga.source,
                                         )
                                     ) ||
                                 (
-                                    manga.downloadedFilterRaw ==
+                                    targetManga.downloadedFilterRaw ==
                                         Manga.CHAPTER_SHOW_NOT_DOWNLOADED &&
                                         downloadManager.isChapterDownloaded(
                                             it.name,
                                             it.scanlator,
-                                            manga.title,
-                                            manga.source,
+                                            targetManga.title,
+                                            targetManga.source,
                                         )
                                     ) ||
-                                (manga.bookmarkedFilterRaw == Manga.CHAPTER_SHOW_BOOKMARKED && !it.bookmark) ||
-                                (manga.bookmarkedFilterRaw == Manga.CHAPTER_SHOW_NOT_BOOKMARKED && it.bookmark)
+                                (targetManga.bookmarkedFilterRaw == Manga.CHAPTER_SHOW_BOOKMARKED && !it.bookmark) ||
+                                (targetManga.bookmarkedFilterRaw == Manga.CHAPTER_SHOW_NOT_BOOKMARKED && it.bookmark)
                         }
                         else -> false
                     }
                 }
 
-                if (filteredChapters.any { it.id == chapterId }) {
+                if (filteredChapters.any { it.id == selectedChapter.id }) {
                     filteredChapters
                 } else {
                     filteredChapters + listOf(selectedChapter)
@@ -202,8 +226,8 @@ class ReaderViewModel @JvmOverloads constructor(
             else -> chapters
         }
 
-        chaptersForReader
-            .sortedWith(getChapterSort(manga, sortDescending = false))
+        return chaptersForReader
+            .sortedWith(getChapterSort(targetManga, sortDescending = false))
             .run {
                 if (readerPreferences.skipDupe().get()) {
                     removeDuplicates(selectedChapter)
@@ -213,16 +237,39 @@ class ReaderViewModel @JvmOverloads constructor(
             }
             .run {
                 if (basePreferences.downloadedOnly().get()) {
-                    filterDownloadedChapters(manga)
+                    filterDownloadedChapters(targetManga)
                 } else {
                     this
                 }
             }
             .map { it.toDbChapter() }
-            .map(::ReaderChapter)
+            .map { dbChapter ->
+                ReaderChapter(dbChapter).also { rc ->
+                    dbChapter.id?.let { chapterMangaMap[it] = targetManga }
+                }
+            }
     }
 
-    private val incognitoMode: Boolean by lazy { getIncognitoState.await(manga?.source) }
+    private suspend fun resolveAdjacentBookChapter(currentMangaId: Long, next: Boolean): ReaderChapter? {
+        val readList = getReadListByMangaId.await(currentMangaId) ?: return null
+        val idx = readList.items.indexOfFirst { it.id == currentMangaId }
+        if (idx == -1) return null
+        val targetBook = if (next) {
+            readList.items.getOrNull(idx + 1)?.manga
+        } else {
+            readList.items.getOrNull(idx - 1)?.manga
+        } ?: return null
+
+        val targetChapters = buildChapterListForManga(targetBook, targetChapterId = null)
+        if (targetChapters.isEmpty()) return null
+        getOrCreateLoader(targetBook)
+        return if (next) targetChapters.first() else targetChapters.last()
+    }
+
+    private fun isIncognitoFor(targetManga: Manga?): Boolean = getIncognitoState.await(targetManga?.source)
+
+    private val incognitoMode: Boolean
+        get() = isIncognitoFor(manga)
     private val downloadAheadAmount = downloadPreferences.autoDownloadWhileReading().get()
 
     init {
@@ -275,17 +322,21 @@ class ReaderViewModel @JvmOverloads constructor(
         if (!needsInit()) return Result.success(true)
         return withIOContext {
             try {
-                val manga = getManga.await(mangaId)
+                val effectiveMangaId = if (savedMangaId != -1L) savedMangaId else mangaId
+                val manga = getManga.await(effectiveMangaId)
                 if (manga != null) {
                     sourceManager.isInitialized.first { it }
+                    savedMangaId = manga.id
                     mutableState.update { it.copy(manga = manga) }
                     if (chapterId == -1L) chapterId = initialChapterId
 
-                    val context = Injekt.get<Application>()
-                    val source = sourceManager.getOrStub(manga.source)
-                    loader = ChapterLoader(context, downloadManager, downloadProvider, manga, source)
+                    val activeLoader = getOrCreateLoader(manga)
+                    loader = activeLoader
+                    chapterList = buildChapterListForManga(manga, chapterId)
 
-                    loadChapter(loader!!, chapterList.first { chapterId == it.chapter.id })
+                    val initial = chapterList.firstOrNull { chapterId == it.chapter.id }
+                        ?: chapterList.first()
+                    loadChapter(activeLoader, initial)
                     Result.success(true)
                 } else {
                     // Unlikely but okay
@@ -302,19 +353,43 @@ class ReaderViewModel @JvmOverloads constructor(
 
     /**
      * Loads the given [chapter] with this [loader] and updates the currently active chapters.
-     * Callers must handle errors.
+     * Supports cross-book transitions within a Read List.
      */
     private suspend fun loadChapter(
         loader: ChapterLoader,
         chapter: ReaderChapter,
     ): ViewerChapters {
-        loader.loadChapter(chapter)
+        val targetMangaId = chapter.chapter.manga_id
+        var activeManga = manga
+        var activeLoader = loader
 
-        val chapterPos = chapterList.indexOf(chapter)
+        if (targetMangaId != null && targetMangaId != activeManga?.id) {
+            val switchedManga = chapterMangaMap[chapter.chapter.id] ?: getManga.await(targetMangaId)
+            if (switchedManga != null) {
+                activeManga = switchedManga
+                savedMangaId = switchedManga.id
+                activeLoader = getOrCreateLoader(switchedManga)
+                this.loader = activeLoader
+                val newList = buildChapterListForManga(switchedManga, chapter.chapter.id)
+                // Preserve the already-preloaded ReaderChapter instance if present
+                chapterList = newList.map { candidate ->
+                    if (candidate.chapter.id == chapter.chapter.id) chapter else candidate
+                }
+            }
+        }
+
+        activeLoader.loadChapter(chapter)
+
+        val chapterPos = chapterList.indexOfFirst { it.chapter.id == chapter.chapter.id }
+        val prevChapter = chapterList.getOrNull(chapterPos - 1)
+            ?: activeManga?.let { resolveAdjacentBookChapter(it.id, next = false) }
+        val nextChapter = chapterList.getOrNull(chapterPos + 1)
+            ?: activeManga?.let { resolveAdjacentBookChapter(it.id, next = true) }
+
         val newChapters = ViewerChapters(
             chapter,
-            chapterList.getOrNull(chapterPos - 1),
-            chapterList.getOrNull(chapterPos + 1),
+            prevChapter,
+            nextChapter,
         )
 
         withUIContext {
@@ -325,6 +400,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
                 chapterToDownload = cancelQueuedDownloads(newChapters.currChapter)
                 it.copy(
+                    manga = activeManga ?: it.manga,
                     viewerChapters = newChapters,
                     bookmarked = newChapters.currChapter.chapter.bookmark,
                 )
@@ -338,7 +414,8 @@ class ReaderViewModel @JvmOverloads constructor(
      * It's used only to set this chapter as active.
      */
     private fun loadNewChapter(chapter: ReaderChapter) {
-        val loader = loader ?: return
+        val targetManga = chapter.chapter.id?.let { chapterMangaMap[it] } ?: manga
+        val activeLoader = targetManga?.let { getOrCreateLoader(it) } ?: loader ?: return
 
         viewModelScope.launchIO {
             logcat { "Loading ${chapter.chapter.url}" }
@@ -347,7 +424,7 @@ class ReaderViewModel @JvmOverloads constructor(
             restartReadTimer()
 
             try {
-                loadChapter(loader, chapter)
+                loadChapter(activeLoader, chapter)
             } catch (e: Throwable) {
                 if (e is CancellationException) {
                     throw e
@@ -361,14 +438,15 @@ class ReaderViewModel @JvmOverloads constructor(
      * Called when the user is going to load the prev/next chapter through the toolbar buttons.
      */
     private suspend fun loadAdjacent(chapter: ReaderChapter) {
-        val loader = loader ?: return
+        val targetManga = chapter.chapter.id?.let { chapterMangaMap[it] } ?: manga
+        val activeLoader = targetManga?.let { getOrCreateLoader(it) } ?: loader ?: return
 
         logcat { "Loading adjacent ${chapter.chapter.url}" }
 
         mutableState.update { it.copy(isLoadingAdjacentChapter = true) }
         try {
             withIOContext {
-                loadChapter(loader, chapter)
+                loadChapter(activeLoader, chapter)
             }
         } catch (e: Throwable) {
             if (e is CancellationException) {
@@ -389,14 +467,14 @@ class ReaderViewModel @JvmOverloads constructor(
             return
         }
 
+        val targetManga = chapter.chapter.id?.let { chapterMangaMap[it] } ?: manga ?: return
         if (chapter.pageLoader?.isLocal == false) {
-            val manga = manga ?: return
             val dbChapter = chapter.chapter
             val isDownloaded = downloadManager.isChapterDownloaded(
                 dbChapter.name,
                 dbChapter.scanlator,
-                manga.title,
-                manga.source,
+                targetManga.title,
+                targetManga.source,
                 skipCache = true,
             )
             if (isDownloaded) {
@@ -408,10 +486,10 @@ class ReaderViewModel @JvmOverloads constructor(
             return
         }
 
-        val loader = loader ?: return
+        val activeLoader = getOrCreateLoader(targetManga)
         try {
             logcat { "Preloading ${chapter.chapter.url}" }
-            loader.loadChapter(chapter)
+            activeLoader.loadChapter(chapter)
         } catch (e: Throwable) {
             if (e is CancellationException) {
                 throw e
@@ -466,6 +544,7 @@ class ReaderViewModel @JvmOverloads constructor(
         // Only download ahead if current + next chapter is already downloaded too to avoid jank
         if (getCurrentChapter()?.pageLoader !is DownloadPageLoader) return
         val nextChapter = state.value.viewerChapters?.nextChapter?.chapter ?: return
+        if (nextChapter.manga_id != manga.id) return
 
         viewModelScope.launchIO {
             val isNextChapterDownloaded = downloadManager.isChapterDownloaded(
@@ -508,9 +587,11 @@ class ReaderViewModel @JvmOverloads constructor(
     private fun deleteChapterIfNeeded(currentChapter: ReaderChapter) {
         val removeAfterReadSlots = downloadPreferences.removeAfterReadSlots().get()
         if (removeAfterReadSlots == -1) return
+        if (currentChapter.chapter.manga_id != manga?.id) return
 
         // Determine which chapter should be deleted and enqueue
         val currentChapterPosition = chapterList.indexOf(currentChapter)
+        if (currentChapterPosition == -1) return
         val chapterToDelete = chapterList.getOrNull(currentChapterPosition - removeAfterReadSlots)
 
         // If chapter is completely read, no need to download it
@@ -527,6 +608,7 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private suspend fun updateChapterProgress(readerChapter: ReaderChapter, page: Page) {
         val pageIndex = page.index
+        val targetManga = readerChapter.chapter.id?.let { chapterMangaMap[it] } ?: manga
 
         mutableState.update {
             it.copy(currentPage = pageIndex + 1)
@@ -534,11 +616,11 @@ class ReaderViewModel @JvmOverloads constructor(
         readerChapter.requestedPage = pageIndex
         chapterPageIndex = pageIndex
 
-        if (!incognitoMode && page.status != Page.State.ERROR) {
+        if (!isIncognitoFor(targetManga) && page.status != Page.State.ERROR) {
             readerChapter.chapter.last_page_read = pageIndex
 
             if (readerChapter.pages?.lastIndex == pageIndex) {
-                updateChapterProgressOnComplete(readerChapter)
+                updateChapterProgressOnComplete(readerChapter, targetManga)
             }
 
             updateChapter.await(
@@ -551,14 +633,15 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun updateChapterProgressOnComplete(readerChapter: ReaderChapter) {
+    private suspend fun updateChapterProgressOnComplete(readerChapter: ReaderChapter, targetManga: Manga?) {
         readerChapter.chapter.read = true
-        updateTrackChapterRead(readerChapter)
+        updateTrackChapterRead(readerChapter, targetManga)
         deleteChapterIfNeeded(readerChapter)
 
         val markDuplicateAsRead = libraryPreferences.markDuplicateReadChapterAsRead().get()
             .contains(LibraryPreferences.MARK_DUPLICATE_CHAPTER_READ_EXISTING)
         if (!markDuplicateAsRead) return
+        if (readerChapter.chapter.manga_id != manga?.id) return
 
         val duplicateUnreadChapters = chapterList
             .mapNotNull {
@@ -915,15 +998,15 @@ class ReaderViewModel @JvmOverloads constructor(
      * Starts the service that updates the last chapter read in sync services. This operation
      * will run in a background thread and errors are ignored.
      */
-    private fun updateTrackChapterRead(readerChapter: ReaderChapter) {
-        if (incognitoMode) return
+    private fun updateTrackChapterRead(readerChapter: ReaderChapter, targetManga: Manga? = null) {
+        val resolvedManga = targetManga ?: readerChapter.chapter.id?.let { chapterMangaMap[it] } ?: manga ?: return
+        if (isIncognitoFor(resolvedManga)) return
         if (!trackPreferences.autoUpdateTrack().get()) return
 
-        val manga = manga ?: return
         val context = Injekt.get<Application>()
 
         viewModelScope.launchNonCancellable {
-            trackChapter.await(context, manga.id, readerChapter.chapter.chapter_number.toDouble())
+            trackChapter.await(context, resolvedManga.id, readerChapter.chapter.chapter_number.toDouble())
         }
     }
 
@@ -933,12 +1016,12 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private fun enqueueDeleteReadChapters(chapter: ReaderChapter) {
         if (!chapter.chapter.read) return
-        val manga = manga ?: return
+        val resolvedManga = chapter.chapter.id?.let { chapterMangaMap[it] } ?: manga ?: return
 
         viewModelScope.launchNonCancellable {
             downloadManager.enqueueChaptersToDelete(
                 listOf(chapter.chapter.toDomainChapter()!!),
-                manga,
+                resolvedManga,
             )
         }
     }

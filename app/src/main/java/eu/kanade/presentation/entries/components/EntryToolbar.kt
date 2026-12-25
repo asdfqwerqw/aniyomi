@@ -50,6 +50,8 @@ fun EntryToolbar(
     backgroundAlphaProvider: () -> Float,
     isManga: Boolean,
     modifier: Modifier = Modifier,
+    onClickReadList: (() -> Unit)? = null,
+    readListMenuTitle: String = "Add to read list",
 ) {
     val isActionMode = actionModeCounter > 0
     AppBar(
@@ -134,6 +136,14 @@ fun EntryToolbar(
                             AppBar.OverflowAction(
                                 title = stringResource(MR.strings.action_edit_categories),
                                 onClick = onClickEditCategory,
+                            ),
+                        )
+                    }
+                    if (isManga && onClickReadList != null) {
+                        add(
+                            AppBar.OverflowAction(
+                                title = readListMenuTitle,
+                                onClick = onClickReadList,
                             ),
                         )
                     }

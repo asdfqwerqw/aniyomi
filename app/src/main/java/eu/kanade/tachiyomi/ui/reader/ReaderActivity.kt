@@ -527,12 +527,14 @@ class ReaderActivity : BaseActivity() {
         }
     }
 
+    private var currentViewerReadingMode: ReadingMode? = null
+
     /**
      * Called from the presenter when a manga is ready. Used to instantiate the appropriate viewer.
      */
     private fun updateViewer() {
         val prevViewer = viewModel.state.value.viewer
-        val newViewer = ReadingMode.toViewer(viewModel.getMangaReadingMode(), this)
+        val targetReadingMode = ReadingMode.fromPreference(viewModel.getMangaReadingMode())
 
         if (window.sharedElementEnterTransition is MaterialContainerTransform) {
             // Wait until transition is complete to avoid crash on API 26
@@ -542,6 +544,14 @@ class ReaderActivity : BaseActivity() {
         } else {
             setOrientation(viewModel.getMangaOrientation())
         }
+
+        // Keep existing viewer intact across cross-book Read List transitions when ReadingMode is unchanged
+        if (prevViewer != null && currentViewerReadingMode == targetReadingMode) {
+            return
+        }
+
+        val newViewer = ReadingMode.toViewer(viewModel.getMangaReadingMode(), this)
+        currentViewerReadingMode = targetReadingMode
 
         // Destroy previous viewer if there was one
         if (prevViewer != null) {

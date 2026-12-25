@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.library.manga
 
 import eu.kanade.tachiyomi.source.manga.getNameForMangaInfo
 import tachiyomi.domain.library.manga.LibraryManga
+import tachiyomi.domain.readlist.model.ReadListWithItems
 import tachiyomi.domain.source.manga.service.MangaSourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -12,40 +13,62 @@ class MangaLibraryItem(
     var unreadCount: Long = -1,
     var isLocal: Boolean = false,
     var sourceLanguage: String = "",
+    val readList: ReadListWithItems? = null,
     private val sourceManager: MangaSourceManager = Injekt.get(),
 ) {
+    val isReadList: Boolean
+        get() = readList != null
+
+    val displayTitle: String
+        get() = readList?.name ?: libraryManga.manga.title
+
+    val effectiveUnreadCount: Long
+        get() = readList?.totalUnreadCount ?: libraryManga.unreadCount
+
+    val effectiveTotalChapters: Long
+        get() = readList?.totalChapters ?: libraryManga.totalChapters
+
+    val effectiveLastRead: Long
+        get() = readList?.lastRead ?: libraryManga.lastRead
+
+    val effectiveHasStarted: Boolean
+        get() = readList?.let { it.totalReadCount > 0 } ?: libraryManga.hasStarted
+
+    val effectiveHasBookmarks: Boolean
+        get() = readList?.items?.any { it.hasBookmarks } ?: libraryManga.hasBookmarks
+
     /**
-     * Checks if a query matches the manga
+     * Checks if a query matches the manga (or any manga inside a Read List)
      *
      * @param constraint the query to check.
-     * @return true if the manga matches the query, false otherwise.
+     * @return true if the item matches the query, false otherwise.
      */
     fun matches(constraint: String): Boolean {
-        val sourceName by lazy { sourceManager.getOrStub(libraryManga.manga.source).getNameForMangaInfo() }
+        if (readList != null) {
+            if (readList.name.contains(constraint, true)) return true
+            return readList.items.any { matchesSingle(it, constraint) }
+        }
+        return matchesSingle(libraryManga, constraint)
+    }
+
+    private fun matchesSingle(target: LibraryManga, constraint: String): Boolean {
+        val sourceName by lazy { sourceManager.getOrStub(target.manga.source).getNameForMangaInfo() }
         if (constraint.startsWith("id:", true)) {
             val id = constraint.substringAfter("id:").toLongOrNull()
-            return libraryManga.id == id
+            return target.id == id
         }
-        return libraryManga.manga.title.contains(constraint, true) ||
-            (libraryManga.manga.author?.contains(constraint, true) ?: false) ||
-            (libraryManga.manga.artist?.contains(constraint, true) ?: false) ||
-            (libraryManga.manga.description?.contains(constraint, true) ?: false) ||
+        return target.manga.title.contains(constraint, true) ||
+            (target.manga.author?.contains(constraint, true) ?: false) ||
+            (target.manga.artist?.contains(constraint, true) ?: false) ||
+            (target.manga.description?.contains(constraint, true) ?: false) ||
             constraint.split(",").map { it.trim() }.all { subconstraint ->
                 checkNegatableConstraint(subconstraint) {
                     sourceName.contains(it, true) ||
-                        (libraryManga.manga.genre?.any { genre -> genre.equals(it, true) } ?: false)
+                        (target.manga.genre?.any { genre -> genre.equals(it, true) } ?: false)
                 }
             }
     }
 
-    /**
-     * Checks a predicate on a negatable constraint. If the constraint starts with a minus character,
-     * the minus is stripped and the result of the predicate is inverted.
-     *
-     * @param constraint the argument to the predicate. Inverts the predicate if it starts with '-'.
-     * @param predicate the check to be run against the constraint.
-     * @return !predicate(x) if constraint = "-x", otherwise predicate(constraint)
-     */
     private fun checkNegatableConstraint(
         constraint: String,
         predicate: (String) -> Boolean,

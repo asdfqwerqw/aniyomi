@@ -1,5 +1,6 @@
 package eu.kanade.presentation.library.manga
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +14,7 @@ import eu.kanade.presentation.library.components.EntryListItem
 import eu.kanade.presentation.library.components.GlobalSearchItem
 import eu.kanade.presentation.library.components.LanguageBadge
 import eu.kanade.presentation.library.components.UnviewedBadge
+import eu.kanade.presentation.readlist.ReadListColorStripe
 import eu.kanade.tachiyomi.ui.library.manga.MangaLibraryItem
 import tachiyomi.domain.entries.manga.model.MangaCover
 import tachiyomi.domain.library.manga.LibraryManga
@@ -26,9 +28,9 @@ internal fun MangaLibraryList(
     containerHeight: Int,
     contentPadding: PaddingValues,
     selection: List<LibraryManga>,
-    onClick: (LibraryManga) -> Unit,
-    onLongClick: (LibraryManga) -> Unit,
-    onClickContinueReading: ((LibraryManga) -> Unit)?,
+    onClick: (MangaLibraryItem) -> Unit,
+    onLongClick: (MangaLibraryItem) -> Unit,
+    onClickContinueReading: ((MangaLibraryItem) -> Unit)?,
     searchQuery: String?,
     onGlobalSearchClicked: () -> Unit,
 ) {
@@ -51,34 +53,44 @@ internal fun MangaLibraryList(
             contentType = { "manga_library_list_item" },
         ) { libraryItem ->
             val manga = libraryItem.libraryManga.manga
-            EntryListItem(
-                isSelected = selection.fastAny { it.id == libraryItem.libraryManga.id },
-                title = manga.title,
-                coverData = MangaCover(
-                    mangaId = manga.id,
-                    sourceId = manga.source,
-                    isMangaFavorite = manga.favorite,
-                    url = manga.thumbnailUrl,
-                    lastModified = manga.coverLastModified,
-                ),
-                badge = {
-                    DownloadsBadge(count = libraryItem.downloadCount)
-                    UnviewedBadge(count = libraryItem.unreadCount)
-                    LanguageBadge(
-                        isLocal = libraryItem.isLocal,
-                        sourceLanguage = libraryItem.sourceLanguage,
+            val readList = libraryItem.readList
+            Box {
+                EntryListItem(
+                    isSelected = !libraryItem.isReadList && selection.fastAny { it.id == libraryItem.libraryManga.id },
+                    title = libraryItem.displayTitle,
+                    coverData = MangaCover(
+                        mangaId = manga.id,
+                        sourceId = manga.source,
+                        isMangaFavorite = manga.favorite,
+                        url = readList?.customCoverPath?.let { "file://$it" } ?: manga.thumbnailUrl,
+                        lastModified = manga.coverLastModified,
+                    ),
+                    badge = {
+                        DownloadsBadge(count = libraryItem.downloadCount)
+                        UnviewedBadge(count = libraryItem.unreadCount)
+                        LanguageBadge(
+                            isLocal = libraryItem.isLocal,
+                            sourceLanguage = libraryItem.sourceLanguage,
+                        )
+                    },
+                    onLongClick = { onLongClick(libraryItem) },
+                    onClick = { onClick(libraryItem) },
+                    onClickContinueViewing = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
+                        { onClickContinueReading(libraryItem) }
+                    } else {
+                        null
+                    },
+                    entries = entries,
+                    containerHeight = containerHeight,
+                )
+                if (readList != null) {
+                    ReadListColorStripe(
+                        colorArgb = readList.color,
+                        stripeWidth = 6.dp,
+                        startOffset = 4.dp,
                     )
-                },
-                onLongClick = { onLongClick(libraryItem.libraryManga) },
-                onClick = { onClick(libraryItem.libraryManga) },
-                onClickContinueViewing = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
-                    { onClickContinueReading(libraryItem.libraryManga) }
-                } else {
-                    null
-                },
-                entries = entries,
-                containerHeight = containerHeight,
-            )
+                }
+            }
         }
     }
 }

@@ -53,19 +53,20 @@ fun ChapterTransition(
 ) {
     val currChapter = transition.from.chapter.toDomainChapter()
     val goingToChapter = transition.to?.chapter?.toDomainChapter()
+    val isCrossBook = currChapter != null && goingToChapter != null && currChapter.mangaId != goingToChapter.mangaId
 
     ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
         when (transition) {
             is ChapterTransition.Prev -> {
                 TransitionText(
-                    topLabel = stringResource(MR.strings.transition_previous),
+                    topLabel = if (isCrossBook) "Previous book" else stringResource(MR.strings.transition_previous),
                     topChapter = goingToChapter,
                     topChapterDownloaded = goingToChapterDownloaded,
                     bottomLabel = stringResource(MR.strings.transition_current),
                     bottomChapter = currChapter,
                     bottomChapterDownloaded = currChapterDownloaded,
                     fallbackLabel = stringResource(MR.strings.transition_no_previous),
-                    chapterGap = calculateChapterGap(currChapter, goingToChapter),
+                    chapterGap = if (isCrossBook) 0 else calculateChapterGap(currChapter, goingToChapter),
                 )
             }
             is ChapterTransition.Next -> {
@@ -73,11 +74,11 @@ fun ChapterTransition(
                     topLabel = stringResource(MR.strings.transition_finished),
                     topChapter = currChapter,
                     topChapterDownloaded = currChapterDownloaded,
-                    bottomLabel = stringResource(MR.strings.transition_next),
+                    bottomLabel = if (isCrossBook) "Next book" else stringResource(MR.strings.transition_next),
                     bottomChapter = goingToChapter,
                     bottomChapterDownloaded = goingToChapterDownloaded,
                     fallbackLabel = stringResource(MR.strings.transition_no_next),
-                    chapterGap = calculateChapterGap(goingToChapter, currChapter),
+                    chapterGap = if (isCrossBook) 0 else calculateChapterGap(goingToChapter, currChapter),
                 )
             }
         }

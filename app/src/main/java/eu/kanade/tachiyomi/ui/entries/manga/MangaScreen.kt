@@ -4,7 +4,12 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -17,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -114,65 +122,147 @@ class MangaScreen(
             }
         }
 
-        MangaScreen(
-            state = successState,
-            snackbarHostState = screenModel.snackbarHostState,
-            nextUpdate = successState.manga.expectedNextUpdate,
-            isTabletUi = isTabletUi(),
-            chapterSwipeStartAction = screenModel.chapterSwipeStartAction,
-            chapterSwipeEndAction = screenModel.chapterSwipeEndAction,
-            navigateUp = navigator::pop,
-            onChapterClicked = { openChapter(context, it) },
-            onDownloadChapter = screenModel::runChapterDownloadActions.takeIf { !successState.source.isLocalOrStub() },
-            onAddToLibraryClicked = {
-                screenModel.toggleFavorite()
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            },
-            onWebViewClicked = {
-                openMangaInWebView(
-                    navigator,
-                    screenModel.manga,
-                    screenModel.source,
-                )
-            }.takeIf { isHttpSource },
-            onWebViewLongClicked = {
-                copyMangaUrl(
-                    context,
-                    screenModel.manga,
-                    screenModel.source,
-                )
-            }.takeIf { isHttpSource },
-            onTrackingClicked = {
-                if (!successState.hasLoggedInTrackers) {
-                    navigator.push(SettingsScreen(SettingsScreen.Destination.Tracking))
+        val getReadListByMangaId = remember { Injekt.get<tachiyomi.domain.readlist.interactor.GetReadListByMangaId>() }
+        val getReadLists = remember { Injekt.get<tachiyomi.domain.readlist.interactor.GetReadLists>() }
+        val createReadList = remember { Injekt.get<tachiyomi.domain.readlist.interactor.CreateReadList>() }
+        val addMangasToReadList = remember { Injekt.get<tachiyomi.domain.readlist.interactor.AddMangasToReadList>() }
+        val removeMangaFromReadList = remember { Injekt.get<tachiyomi.domain.readlist.interactor.RemoveMangaFromReadList>() }
+
+        val currentReadList by remember(mangaId) { getReadListByMangaId.subscribe(mangaId) }
+            .collectAsStateWithLifecycle(initialValue = null)
+        val allReadLists by remember { getReadLists.subscribeAll() }
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        var showAddToReadListDialog by remember { mutableStateOf(false) }
+
+        val bookIndex = currentReadList?.items?.indexOfFirst { it.id == mangaId } ?: -1
+        val prevBookId = if (bookIndex > 0) currentReadList?.items?.getOrNull(bookIndex - 1)?.id else null
+        val nextBookId = if (bookIndex >= 0) currentReadList?.items?.getOrNull(bookIndex + 1)?.id else null
+
+        androidx.compose.foundation.layout.Box(
+            modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+        ) {
+            MangaScreen(
+                state = successState,
+                snackbarHostState = screenModel.snackbarHostState,
+                nextUpdate = successState.manga.expectedNextUpdate,
+                isTabletUi = isTabletUi(),
+                chapterSwipeStartAction = screenModel.chapterSwipeStartAction,
+                chapterSwipeEndAction = screenModel.chapterSwipeEndAction,
+                navigateUp = navigator::pop,
+                onChapterClicked = { openChapter(context, it) },
+                onDownloadChapter = screenModel::runChapterDownloadActions.takeIf { !successState.source.isLocalOrStub() },
+                onAddToLibraryClicked = {
+                    screenModel.toggleFavorite()
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                },
+                onWebViewClicked = {
+                    openMangaInWebView(
+                        navigator,
+                        screenModel.manga,
+                        screenModel.source,
+                    )
+                }.takeIf { isHttpSource },
+                onWebViewLongClicked = {
+                    copyMangaUrl(
+                        context,
+                        screenModel.manga,
+                        screenModel.source,
+                    )
+                }.takeIf { isHttpSource },
+                onTrackingClicked = {
+                    if (!successState.hasLoggedInTrackers) {
+                        navigator.push(SettingsScreen(SettingsScreen.Destination.Tracking))
+                    } else {
+                        screenModel.showTrackDialog()
+                    }
+                },
+                onTagSearch = { scope.launch { performGenreSearch(navigator, it, screenModel.source!!) } },
+                onFilterButtonClicked = screenModel::showSettingsDialog,
+                onRefresh = screenModel::fetchAllFromSource,
+                onContinueReading = { continueReading(context, screenModel.getNextUnreadChapter()) },
+                onSearch = { query, global -> scope.launch { performSearch(navigator, query, global) } },
+                onCoverClicked = screenModel::showCoverDialog,
+                onShareClicked = { shareManga(context, screenModel.manga, screenModel.source) }.takeIf { isHttpSource },
+                onDownloadActionClicked = screenModel::runDownloadAction.takeIf { !successState.source.isLocalOrStub() },
+                onEditCategoryClicked = screenModel::showChangeCategoryDialog.takeIf { successState.manga.favorite },
+                onEditFetchIntervalClicked = screenModel::showSetMangaFetchIntervalDialog.takeIf {
+                    successState.manga.favorite
+                },
+                onMigrateClicked = {
+                    navigator.push(MigrateMangaSearchScreen(successState.manga.id))
+                }.takeIf { successState.manga.favorite },
+                onReadListClicked = {
+                    if (currentReadList != null) {
+                        scope.launch {
+                            withIOContext { removeMangaFromReadList.await(mangaId) }
+                            context.toast("Removed from read list")
+                        }
+                    } else {
+                        showAddToReadListDialog = true
+                    }
+                }.takeIf { successState.manga.favorite },
+                readListMenuTitle = if (currentReadList != null) {
+                    "Remove from read list (${currentReadList!!.name})"
                 } else {
-                    screenModel.showTrackDialog()
+                    "Add to read list"
+                },
+                onMultiBookmarkClicked = screenModel::bookmarkChapters,
+                onMultiMarkAsReadClicked = screenModel::markChaptersRead,
+                onMarkPreviousAsReadClicked = screenModel::markPreviousChapterRead,
+                onMultiDeleteClicked = screenModel::showDeleteChapterDialog,
+                onChapterSwipe = screenModel::chapterSwipe,
+                onChapterSelected = screenModel::toggleSelection,
+                onAllChapterSelected = screenModel::toggleAllSelection,
+                onInvertSelection = screenModel::invertSelection,
+            )
+
+            if (prevBookId != null) {
+                androidx.compose.material3.FilledTonalIconButton(
+                    onClick = { navigator.replace(MangaScreen(prevBookId)) },
+                    modifier = androidx.compose.ui.Modifier
+                        .align(androidx.compose.ui.Alignment.TopStart)
+                        .padding(top = 128.dp, start = 4.dp),
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                        contentDescription = "Previous book in read list",
+                    )
                 }
-            },
-            onTagSearch = { scope.launch { performGenreSearch(navigator, it, screenModel.source!!) } },
-            onFilterButtonClicked = screenModel::showSettingsDialog,
-            onRefresh = screenModel::fetchAllFromSource,
-            onContinueReading = { continueReading(context, screenModel.getNextUnreadChapter()) },
-            onSearch = { query, global -> scope.launch { performSearch(navigator, query, global) } },
-            onCoverClicked = screenModel::showCoverDialog,
-            onShareClicked = { shareManga(context, screenModel.manga, screenModel.source) }.takeIf { isHttpSource },
-            onDownloadActionClicked = screenModel::runDownloadAction.takeIf { !successState.source.isLocalOrStub() },
-            onEditCategoryClicked = screenModel::showChangeCategoryDialog.takeIf { successState.manga.favorite },
-            onEditFetchIntervalClicked = screenModel::showSetMangaFetchIntervalDialog.takeIf {
-                successState.manga.favorite
-            },
-            onMigrateClicked = {
-                navigator.push(MigrateMangaSearchScreen(successState.manga.id))
-            }.takeIf { successState.manga.favorite },
-            onMultiBookmarkClicked = screenModel::bookmarkChapters,
-            onMultiMarkAsReadClicked = screenModel::markChaptersRead,
-            onMarkPreviousAsReadClicked = screenModel::markPreviousChapterRead,
-            onMultiDeleteClicked = screenModel::showDeleteChapterDialog,
-            onChapterSwipe = screenModel::chapterSwipe,
-            onChapterSelected = screenModel::toggleSelection,
-            onAllChapterSelected = screenModel::toggleAllSelection,
-            onInvertSelection = screenModel::invertSelection,
-        )
+            }
+            if (nextBookId != null) {
+                androidx.compose.material3.FilledTonalIconButton(
+                    onClick = { navigator.replace(MangaScreen(nextBookId)) },
+                    modifier = androidx.compose.ui.Modifier
+                        .align(androidx.compose.ui.Alignment.TopEnd)
+                        .padding(top = 128.dp, end = 4.dp),
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = "Next book in read list",
+                    )
+                }
+            }
+        }
+
+        if (showAddToReadListDialog) {
+            eu.kanade.presentation.readlist.AddToReadListDialog(
+                existingLists = allReadLists,
+                selectedCount = 1,
+                onDismissRequest = { showAddToReadListDialog = false },
+                onSelectExisting = { readListId ->
+                    scope.launch {
+                        withIOContext { addMangasToReadList.await(readListId, listOf(mangaId)) }
+                        context.toast("Added to read list")
+                    }
+                },
+                onCreateNew = { name, color ->
+                    scope.launch {
+                        withIOContext { createReadList.await(name, color, listOf(mangaId)) }
+                        context.toast("Created read list '$name'")
+                    }
+                },
+            )
+        }
 
         var showScanlatorsDialog by remember { mutableStateOf(false) }
 

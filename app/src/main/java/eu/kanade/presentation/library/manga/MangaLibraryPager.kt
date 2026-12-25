@@ -39,9 +39,9 @@ fun MangaLibraryPager(
     getDisplayMode: (Int) -> PreferenceMutableState<LibraryDisplayMode>,
     getColumnsForOrientation: (Boolean) -> PreferenceMutableState<Int>,
     getLibraryForPage: (Int) -> List<MangaLibraryItem>,
-    onClickManga: (LibraryManga) -> Unit,
-    onLongClickManga: (LibraryManga) -> Unit,
-    onClickContinueReading: ((LibraryManga) -> Unit)?,
+    onClickManga: (MangaLibraryItem) -> Unit,
+    onLongClickManga: (MangaLibraryItem) -> Unit,
+    onClickContinueReading: ((MangaLibraryItem) -> Unit)?,
 ) {
     BoxWithConstraints {
         val density = LocalDensity.current

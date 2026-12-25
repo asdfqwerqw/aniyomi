@@ -37,7 +37,8 @@ fun MangaLibraryContent(
     showPageTabs: Boolean,
     onChangeCurrentPage: (Int) -> Unit,
     onMangaClicked: (Long) -> Unit,
-    onContinueReadingClicked: ((LibraryManga) -> Unit)?,
+    onReadListClicked: (Long) -> Unit = {},
+    onContinueReadingClicked: ((MangaLibraryItem) -> Unit)?,
     onToggleSelection: (LibraryManga) -> Unit,
     onToggleRangeSelection: (LibraryManga) -> Unit,
     onRefresh: (Category?) -> Boolean,
@@ -74,11 +75,21 @@ fun MangaLibraryContent(
         }
 
         val notSelectionMode = selection.isEmpty()
-        val onClickManga = { manga: LibraryManga ->
-            if (notSelectionMode) {
-                onMangaClicked(manga.manga.id)
+        val onClickItem = { item: MangaLibraryItem ->
+            val rl = item.readList
+            if (rl != null) {
+                if (notSelectionMode) {
+                    onReadListClicked(rl.id)
+                }
+            } else if (notSelectionMode) {
+                onMangaClicked(item.libraryManga.manga.id)
             } else {
-                onToggleSelection(manga)
+                onToggleSelection(item.libraryManga)
+            }
+        }
+        val onLongClickItem = { item: MangaLibraryItem ->
+            if (!item.isReadList) {
+                onToggleRangeSelection(item.libraryManga)
             }
         }
 
@@ -106,8 +117,8 @@ fun MangaLibraryContent(
                 getDisplayMode = getDisplayMode,
                 getColumnsForOrientation = getColumnsForOrientation,
                 getLibraryForPage = getLibraryForPage,
-                onClickManga = onClickManga,
-                onLongClickManga = onToggleRangeSelection,
+                onClickManga = onClickItem,
+                onLongClickManga = onLongClickItem,
                 onClickContinueReading = onContinueReadingClicked,
             )
         }

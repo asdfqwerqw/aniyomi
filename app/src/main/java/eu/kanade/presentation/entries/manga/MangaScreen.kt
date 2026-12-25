@@ -118,6 +118,8 @@ fun MangaScreen(
     onEditCategoryClicked: (() -> Unit)?,
     onEditFetchIntervalClicked: (() -> Unit)?,
     onMigrateClicked: (() -> Unit)?,
+    onReadListClicked: (() -> Unit)? = null,
+    readListMenuTitle: String = "Add to read list",
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Chapter>, bookmarked: Boolean) -> Unit,
@@ -171,6 +173,8 @@ fun MangaScreen(
             onEditCategoryClicked = onEditCategoryClicked,
             onEditIntervalClicked = onEditFetchIntervalClicked,
             onMigrateClicked = onMigrateClicked,
+            onReadListClicked = onReadListClicked,
+            readListMenuTitle = readListMenuTitle,
             onMultiBookmarkClicked = onMultiBookmarkClicked,
             onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
@@ -207,6 +211,8 @@ fun MangaScreen(
             onEditCategoryClicked = onEditCategoryClicked,
             onEditIntervalClicked = onEditFetchIntervalClicked,
             onMigrateClicked = onMigrateClicked,
+            onReadListClicked = onReadListClicked,
+            readListMenuTitle = readListMenuTitle,
             onMultiBookmarkClicked = onMultiBookmarkClicked,
             onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
@@ -253,6 +259,8 @@ private fun MangaScreenSmallImpl(
     onEditCategoryClicked: (() -> Unit)?,
     onEditIntervalClicked: (() -> Unit)?,
     onMigrateClicked: (() -> Unit)?,
+    onReadListClicked: (() -> Unit)? = null,
+    readListMenuTitle: String = "Add to read list",
     onSettingsClicked: (() -> Unit)?,
 
     // For bottom action menu
@@ -316,6 +324,8 @@ private fun MangaScreenSmallImpl(
                 onClickEditCategory = onEditCategoryClicked,
                 onClickRefresh = onRefresh,
                 onClickMigrate = onMigrateClicked,
+                onClickReadList = onReadListClicked,
+                readListMenuTitle = readListMenuTitle,
                 onClickSettings = onSettingsClicked,
                 changeAnimeSkipIntro = null,
                 actionModeCounter = selectedChapterCount,
@@ -502,6 +512,8 @@ fun MangaScreenLargeImpl(
     onEditCategoryClicked: (() -> Unit)?,
     onEditIntervalClicked: (() -> Unit)?,
     onMigrateClicked: (() -> Unit)?,
+    onReadListClicked: (() -> Unit)? = null,
+    readListMenuTitle: String = "Add to read list",
     onSettingsClicked: (() -> Unit)?,
 
     // For bottom action menu
@@ -558,6 +570,8 @@ fun MangaScreenLargeImpl(
                 onClickEditCategory = onEditCategoryClicked,
                 onClickRefresh = onRefresh,
                 onClickMigrate = onMigrateClicked,
+                onClickReadList = onReadListClicked,
+                readListMenuTitle = readListMenuTitle,
                 onCancelActionMode = { onAllChapterSelected(false) },
                 onClickSettings = onSettingsClicked,
                 changeAnimeSkipIntro = null,

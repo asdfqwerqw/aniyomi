@@ -95,6 +95,9 @@ class MangaLibraryScreenModel(
     private val downloadManager: MangaDownloadManager = Injekt.get(),
     private val downloadCache: MangaDownloadCache = Injekt.get(),
     private val trackerManager: TrackerManager = Injekt.get(),
+    private val getReadLists: tachiyomi.domain.readlist.interactor.GetReadLists = Injekt.get(),
+    private val createReadList: tachiyomi.domain.readlist.interactor.CreateReadList = Injekt.get(),
+    private val addMangasToReadList: tachiyomi.domain.readlist.interactor.AddMangasToReadList = Injekt.get(),
 ) : StateScreenModel<MangaLibraryScreenModel.State>(State()) {
 
     var activeCategoryIndex: Int by libraryPreferences.lastUsedMangaCategory().asState(
@@ -201,19 +204,26 @@ class MangaLibraryScreenModel(
         }
 
         val filterFnUnread: (MangaLibraryItem) -> Boolean = {
-            applyFilter(filterUnread) { it.libraryManga.unreadCount > 0 }
+            applyFilter(filterUnread) { it.effectiveUnreadCount > 0 }
         }
 
         val filterFnStarted: (MangaLibraryItem) -> Boolean = {
-            applyFilter(filterStarted) { it.libraryManga.hasStarted }
+            applyFilter(filterStarted) { it.effectiveHasStarted }
         }
 
         val filterFnBookmarked: (MangaLibraryItem) -> Boolean = {
-            applyFilter(filterBookmarked) { it.libraryManga.hasBookmarks }
+            applyFilter(filterBookmarked) { it.effectiveHasBookmarks }
         }
 
         val filterFnCompleted: (MangaLibraryItem) -> Boolean = {
-            applyFilter(filterCompleted) { it.libraryManga.manga.status.toInt() == SManga.COMPLETED }
+            applyFilter(filterCompleted) {
+                val rl = it.readList
+                if (rl != null) {
+                    rl.items.all { m -> m.manga.status.toInt() == SManga.COMPLETED }
+                } else {
+                    it.libraryManga.manga.status.toInt() == SManga.COMPLETED
+                }
+            }
         }
 
         val filterFnIntervalCustom: (MangaLibraryItem) -> Boolean = {
@@ -255,7 +265,7 @@ class MangaLibraryScreenModel(
         loggedInTrackerIds: Set<Long>,
     ): MangaLibraryMap {
         val sortAlphabetically: (MangaLibraryItem, MangaLibraryItem) -> Int = { i1, i2 ->
-            i1.libraryManga.manga.title.lowercase().compareToWithCollator(i2.libraryManga.manga.title.lowercase())
+            i1.displayTitle.lowercase().compareToWithCollator(i2.displayTitle.lowercase())
         }
 
         val defaultTrackerScoreSortValue = -1.0
@@ -365,14 +375,17 @@ class MangaLibraryScreenModel(
     private fun getLibraryFlow(): Flow<MangaLibraryMap> {
         val libraryMangasFlow = combine(
             getLibraryManga.subscribe(),
+            getReadLists.subscribeAll(),
             getLibraryItemPreferencesFlow(),
             downloadCache.changes,
-        ) { libraryMangaList, prefs, _ ->
-            libraryMangaList
+        ) { libraryMangaList, readLists, prefs, _ ->
+            val groupedMangaIds = readLists.flatMap { rl -> rl.items.map { it.id } }.toSet()
+
+            val singleItemsByCategory = libraryMangaList
+                .filterNot { it.id in groupedMangaIds }
                 .map { libraryManga ->
-                    // Display mode based on user preference: take it from global library setting or category
                     MangaLibraryItem(
-                        libraryManga,
+                        libraryManga = libraryManga,
                         downloadCount = if (prefs.downloadBadge) {
                             downloadManager.getDownloadCount(libraryManga.manga).toLong()
                         } else {
@@ -388,6 +401,32 @@ class MangaLibraryScreenModel(
                     )
                 }
                 .groupBy { it.libraryManga.category }
+                .mapValues { it.value.toMutableList() }
+                .toMutableMap()
+
+            for (readList in readLists) {
+                val firstManga = readList.firstManga ?: continue
+                val totalDownloadCount = if (prefs.downloadBadge) {
+                    readList.items.sumOf { downloadManager.getDownloadCount(it.manga).toLong() }
+                } else {
+                    0L
+                }
+                val totalUnread = if (prefs.unreadBadge) readList.totalUnreadCount else 0L
+                val categories = readList.categoryIds.ifEmpty { setOf(0L) }
+                for (categoryId in categories) {
+                    val item = MangaLibraryItem(
+                        libraryManga = firstManga.copy(category = categoryId),
+                        downloadCount = totalDownloadCount,
+                        unreadCount = totalUnread,
+                        isLocal = false,
+                        sourceLanguage = "",
+                        readList = readList,
+                    )
+                    singleItemsByCategory.getOrPut(categoryId) { mutableListOf() }.add(item)
+                }
+            }
+
+            singleItemsByCategory
         }
 
         return combine(getCategories.subscribe(), libraryMangasFlow) { categories, libraryManga ->
@@ -623,9 +662,14 @@ class MangaLibraryScreenModel(
                 }
 
                 val items = state.getLibraryItemsByCategoryId(manga.category)
+                    ?.filterNot { it.isReadList }
                     ?.fastMap { it.libraryManga }.orEmpty()
                 val lastMangaIndex = items.indexOf(lastSelected)
                 val curMangaIndex = items.indexOf(manga)
+                if (lastMangaIndex == -1 || curMangaIndex == -1) {
+                    if (list.none { it.id == manga.id }) list.add(manga)
+                    return@mutate
+                }
 
                 val selectedIds = list.fastMap { it.id }
                 val selectionRange = when {
@@ -649,6 +693,7 @@ class MangaLibraryScreenModel(
                 val categoryId = state.categories.getOrNull(index)?.id ?: -1
                 val selectedIds = list.fastMap { it.id }
                 state.getLibraryItemsByCategoryId(categoryId)
+                    ?.filterNot { it.isReadList }
                     ?.fastMapNotNull { item ->
                         item.libraryManga.takeUnless { it.id in selectedIds }
                     }
@@ -662,7 +707,9 @@ class MangaLibraryScreenModel(
         mutableState.update { state ->
             val newSelection = state.selection.mutate { list ->
                 val categoryId = state.categories[index].id
-                val items = state.getLibraryItemsByCategoryId(categoryId)?.fastMap { it.libraryManga }.orEmpty()
+                val items = state.getLibraryItemsByCategoryId(categoryId)
+                    ?.filterNot { it.isReadList }
+                    ?.fastMap { it.libraryManga }.orEmpty()
                 val selectedIds = list.fastMap { it.id }
                 val (toRemove, toAdd) = items.fastPartition { it.id in selectedIds }
                 val toRemoveIds = toRemove.fastMap { it.id }
@@ -675,6 +722,44 @@ class MangaLibraryScreenModel(
 
     fun search(query: String?) {
         mutableState.update { it.copy(searchQuery = query) }
+    }
+
+    fun openAddToReadListDialog() {
+        val mangaIds = state.value.selection.map { it.id }.distinct()
+        if (mangaIds.isEmpty()) return
+        screenModelScope.launchIO {
+            val existingLists = getReadLists.awaitAll()
+            mutableState.update {
+                it.copy(dialog = Dialog.AddToReadList(mangaIds, existingLists))
+            }
+        }
+    }
+
+    fun addSelectionToReadList(readListId: Long) {
+        val mangaIds = state.value.selection.map { it.id }.distinct()
+        if (mangaIds.isEmpty()) return
+        screenModelScope.launchIO {
+            addMangasToReadList.await(readListId, mangaIds)
+            clearSelection()
+        }
+    }
+
+    fun createReadListFromSelection(name: String, color: Int) {
+        val mangaIds = state.value.selection.map { it.id }.distinct()
+        if (mangaIds.isEmpty()) return
+        screenModelScope.launchIO {
+            createReadList.await(name = name, color = color, mangaIds = mangaIds)
+            clearSelection()
+        }
+    }
+
+    suspend fun getNextUnreadChapterForItem(item: MangaLibraryItem): Chapter? {
+        val rl = item.readList ?: return getNextUnreadChapter(item.libraryManga.manga)
+        for (book in rl.items) {
+            val chapter = getNextUnreadChapter(book.manga)
+            if (chapter != null) return chapter
+        }
+        return null
     }
 
     fun openChangeCategoryDialog() {
@@ -718,6 +803,10 @@ class MangaLibraryScreenModel(
             val initialSelection: ImmutableList<CheckboxState<Category>>,
         ) : Dialog
         data class DeleteManga(val manga: List<Manga>) : Dialog
+        data class AddToReadList(
+            val mangaIds: List<Long>,
+            val existingLists: List<tachiyomi.domain.readlist.model.ReadListWithItems>,
+        ) : Dialog
     }
 
     @Immutable
