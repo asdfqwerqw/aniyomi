@@ -83,13 +83,15 @@ class LocalApiServer(
 
         if (method == Method.POST && path == "/api/pair") {
             return try {
-                val req = decodeJsonBody<ApiPairRequest>(session)
+                val req = decodeJsonBody<ApiPairRequest>(session, MAX_PAIR_BODY_BYTES)
                 val token = pairCodeExchanger(req.code)
                 if (token != null) {
                     jsonResponse(ApiPairResponse(token = token, port = portNumber))
                 } else {
                     errorResponse(Response.Status.UNAUTHORIZED, "Invalid or expired pairing code")
                 }
+            } catch (e: PayloadTooLargeException) {
+                errorResponse(STATUS_PAYLOAD_TOO_LARGE, e.message ?: "Payload too large")
             } catch (e: IllegalArgumentException) {
                 errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid pairing request")
             } catch (e: Exception) {
@@ -121,6 +123,8 @@ class LocalApiServer(
             }
         } catch (e: TimeoutCancellationException) {
             errorResponse(Response.Status.INTERNAL_ERROR, "Upstream source request timed out")
+        } catch (e: PayloadTooLargeException) {
+            errorResponse(STATUS_PAYLOAD_TOO_LARGE, e.message ?: "Payload too large")
         } catch (e: IllegalArgumentException) {
             errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid request parameter")
         } catch (e: Exception) {
@@ -781,6 +785,7 @@ class LocalApiServer(
             if (name.isEmpty()) throw IllegalArgumentException("Read list name cannot be empty")
             val mangaIds = parseIdList(req.mangaIds, "mangaIds")
             if (mangaIds.isEmpty()) throw IllegalArgumentException("mangaIds cannot be empty")
+            validateLibraryMangaIds(mangaIds)
             val id = createReadList.await(
                 name = name,
                 color = req.color ?: tachiyomi.domain.readlist.model.ReadList.DEFAULT_COLOR,
@@ -802,6 +807,7 @@ class LocalApiServer(
             if (getReadLists.awaitById(readListId) == null) {
                 return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
             }
+            validateLibraryMangaIds(mangaIds)
             addMangasToReadList.await(readListId, mangaIds)
             return jsonResponse(ApiWriteSuccessResponse(ok = true, id = readListId.toString(), message = "Items added"))
         }
@@ -813,10 +819,17 @@ class LocalApiServer(
             val req = decodeJsonBody<ApiReorderReadListRequest>(session)
             val orderedIds = parseIdList(req.orderedMangaIds, "orderedMangaIds")
             if (orderedIds.isEmpty()) throw IllegalArgumentException("orderedMangaIds cannot be empty")
-            if (getReadLists.awaitById(readListId) == null) {
-                return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            val existing = getReadLists.awaitById(readListId)
+                ?: return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            val existingItemIds = existing.items.map { it.id }
+            val existingSet = existingItemIds.toSet()
+            val foreign = orderedIds.filter { it !in existingSet }
+            if (foreign.isNotEmpty()) {
+                throw IllegalArgumentException("Manga ID(s) not in this read list: ${foreign.joinToString(", ")}")
             }
-            reorderReadListItems.await(readListId, orderedIds)
+            val orderedSet = orderedIds.toSet()
+            val fullOrder = orderedIds + existingItemIds.filter { it !in orderedSet }
+            reorderReadListItems.await(readListId, fullOrder)
             return jsonResponse(ApiWriteSuccessResponse(ok = true, id = readListId.toString(), message = "Order updated"))
         }
 
@@ -846,8 +859,15 @@ class LocalApiServer(
 
         val removeItemMatch = READ_LIST_SINGLE_ITEM_REGEX.matchEntire(path)
         if (method == Method.DELETE && removeItemMatch != null) {
+            val readListId = removeItemMatch.groupValues[1].toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid readListId")
             val mangaId = removeItemMatch.groupValues[2].toLongOrNull()
                 ?: throw IllegalArgumentException("Invalid mangaId")
+            val readList = getReadLists.awaitById(readListId)
+                ?: return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            if (readList.items.none { it.id == mangaId }) {
+                return errorResponse(Response.Status.NOT_FOUND, "Manga not found in this read list")
+            }
             removeMangaFromReadList.await(mangaId)
             return jsonResponse(ApiWriteSuccessResponse(ok = true, id = mangaId.toString(), message = "Manga removed from read list"))
         }
@@ -859,7 +879,12 @@ class LocalApiServer(
             val manga = getManga.await(mangaId)?.takeIf { it.favorite }
                 ?: return errorResponse(Response.Status.NOT_FOUND, "Manga not found in library")
             val req = decodeJsonBody<ApiSetMangaCategoriesRequest>(session)
-            val categoryIds = parseIdList(req.categoryIds, "categoryIds")
+            val categoryIds = parseIdList(req.categoryIds, "categoryIds").filter { it != 0L }
+            val existingCategoryIds = getMangaCategories.await().map { it.id }.toSet()
+            val unknownIds = categoryIds.filter { it !in existingCategoryIds }
+            if (unknownIds.isNotEmpty()) {
+                throw IllegalArgumentException("Unknown category ID(s): ${unknownIds.joinToString(", ")}")
+            }
             setMangaCategories.await(manga.id, categoryIds)
             return jsonResponse(ApiWriteSuccessResponse(ok = true, id = manga.id.toString(), message = "Categories updated"))
         }
@@ -867,7 +892,26 @@ class LocalApiServer(
         return errorResponse(Response.Status.NOT_FOUND, "Write endpoint not found: $method $path")
     }
 
-    private inline fun <reified T> decodeJsonBody(session: IHTTPSession): T {
+    private suspend fun validateLibraryMangaIds(mangaIds: List<Long>) {
+        val libraryIds = getLibraryManga.await().map { it.id }.toSet()
+        val missing = mangaIds.filter { it !in libraryIds }
+        if (missing.isNotEmpty()) {
+            throw IllegalArgumentException("Manga ID(s) not found in library: ${missing.joinToString(", ")}")
+        }
+    }
+
+    private inline fun <reified T> decodeJsonBody(
+        session: IHTTPSession,
+        maxBytes: Long = MAX_WRITE_BODY_BYTES,
+    ): T {
+        val contentLength = session.headers["content-length"]?.trim()?.toLongOrNull()
+            ?: throw IllegalArgumentException("Missing or invalid Content-Length header")
+        if (contentLength < 0L) {
+            throw IllegalArgumentException("Invalid negative Content-Length header")
+        }
+        if (contentLength > maxBytes) {
+            throw PayloadTooLargeException("Request body exceeds maximum size of $maxBytes bytes")
+        }
         val files = HashMap<String, String>()
         session.parseBody(files)
         val rawBody = files["postData"]
@@ -887,9 +931,17 @@ class LocalApiServer(
         }.distinct()
     }
 
+    private class PayloadTooLargeException(message: String) : Exception(message)
+
     companion object {
         private const val MAX_WORKERS = 8
         private const val SOURCE_TIMEOUT_MS = 20_000L
+        private const val MAX_PAIR_BODY_BYTES = 4_096L
+        private const val MAX_WRITE_BODY_BYTES = 1_048_576L
+        private val STATUS_PAYLOAD_TOO_LARGE = object : Response.IStatus {
+            override fun getDescription(): String = "413 Payload Too Large"
+            override fun getRequestStatus(): Int = 413
+        }
         private val LIBRARY_DETAIL_REGEX = Regex("^/api/library/(\\d+)(/chapters)?$")
         private val LIBRARY_CATEGORIES_REGEX = Regex("^/api/library/(\\d+)/categories$")
         private val READ_LIST_DETAIL_REGEX = Regex("^/api/readlists/(\\d+)$")

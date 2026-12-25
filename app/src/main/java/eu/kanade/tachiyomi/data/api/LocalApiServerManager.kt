@@ -51,6 +51,7 @@ class LocalApiServerManager(
     private var activePairCode: String? = null
     private var pairCodeExpiresAt: Long = 0L
     private var pairFailedAttempts: Int = 0
+    private var pairExpiryTimer: java.util.Timer? = null
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -67,9 +68,36 @@ class LocalApiServerManager(
             activePairCode = code
             pairCodeExpiresAt = System.currentTimeMillis() + PAIRING_TTL_MS
             pairFailedAttempts = 0
+            _pairingCode.value = code
+            pairExpiryTimer?.cancel()
+            val timer = java.util.Timer("LocalApi-PairExpiry", true)
+            timer.schedule(
+                object : java.util.TimerTask() {
+                    override fun run() {
+                        synchronized(pairingLock) {
+                            if (activePairCode == code && System.currentTimeMillis() >= pairCodeExpiresAt) {
+                                activePairCode = null
+                                _pairingCode.value = null
+                            }
+                        }
+                    }
+                },
+                PAIRING_TTL_MS + 100L,
+            )
+            pairExpiryTimer = timer
         }
-        _pairingCode.value = code
         return code
+    }
+
+    private fun isPairingActive(): Boolean {
+        return synchronized(pairingLock) {
+            val active = activePairCode != null && System.currentTimeMillis() <= pairCodeExpiresAt
+            if (!active && activePairCode != null) {
+                activePairCode = null
+                _pairingCode.value = null
+            }
+            active
+        }
     }
 
     fun exchangePairingCode(candidate: String): String? {
@@ -80,6 +108,8 @@ class LocalApiServerManager(
             if (System.currentTimeMillis() > pairCodeExpiresAt) {
                 activePairCode = null
                 _pairingCode.value = null
+                pairExpiryTimer?.cancel()
+                pairExpiryTimer = null
                 return@synchronized false
             }
             val isEqual = java.security.MessageDigest.isEqual(
@@ -90,12 +120,16 @@ class LocalApiServerManager(
                 activePairCode = null
                 pairFailedAttempts = 0
                 _pairingCode.value = null
+                pairExpiryTimer?.cancel()
+                pairExpiryTimer = null
                 true
             } else {
                 pairFailedAttempts++
                 if (pairFailedAttempts >= MAX_PAIR_ATTEMPTS) {
                     activePairCode = null
                     _pairingCode.value = null
+                    pairExpiryTimer?.cancel()
+                    pairExpiryTimer = null
                 }
                 false
             }
@@ -187,9 +221,10 @@ class LocalApiServerManager(
     private fun startDiscoveryResponder(httpPort: Int) {
         stopDiscoveryResponder()
         try {
-            val socket = java.net.DatagramSocket(DISCOVERY_PORT).apply {
-                broadcast = true
+            val socket = java.net.DatagramSocket(null).apply {
                 reuseAddress = true
+                broadcast = true
+                bind(java.net.InetSocketAddress(DISCOVERY_PORT))
             }
             discoverySocket = socket
             Thread(
@@ -200,6 +235,7 @@ class LocalApiServerManager(
                         try {
                             val packet = java.net.DatagramPacket(buf, buf.size)
                             socket.receive(packet)
+                            if (!isPairingActive()) continue
                             val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
                             if (msg == DISCOVERY_MAGIC) {
                                 val reply = java.net.DatagramPacket(
@@ -241,6 +277,8 @@ class LocalApiServerManager(
         synchronized(pairingLock) {
             activePairCode = null
             _pairingCode.value = null
+            pairExpiryTimer?.cancel()
+            pairExpiryTimer = null
         }
         try {
             server?.stop()
