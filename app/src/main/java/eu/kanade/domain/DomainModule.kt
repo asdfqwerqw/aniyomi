@@ -417,5 +417,17 @@ class DomainModule : InjektModule {
         addFactory { TrackSelect(get(), get()) }
 
         addFactory { UpdateAnimeFromRemote(get(), get(), get(), get(), get(), get(), get()) }
+
+        addSingletonFactory<tachiyomi.domain.readlist.repository.ReadListRepository> {
+            tachiyomi.data.readlist.ReadListRepositoryImpl(get())
+        }
+        addFactory { tachiyomi.domain.readlist.interactor.GetReadLists(get(), get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.GetReadListByMangaId(get(), get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.CreateReadList(get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.AddMangasToReadList(get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.RemoveMangaFromReadList(get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.ReorderReadListItems(get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.UpdateReadList(get()) }
+        addFactory { tachiyomi.domain.readlist.interactor.DeleteReadList(get()) }
     }
 }

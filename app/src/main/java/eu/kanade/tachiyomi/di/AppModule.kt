@@ -219,6 +219,7 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { DelayedMangaTrackingStore(app) }
 
         addSingletonFactory { ImageSaver(app) }
+        addSingletonFactory { eu.kanade.tachiyomi.data.cache.ReadListCoverCache(app) }
 
         addSingletonFactory { AndroidStorageFolderProvider(app) }
 
@@ -248,6 +249,7 @@ class AppModule(val app: Application) : InjektModule {
                 getMangaHistory = get(),
                 getMangaExtensionRepo = get(),
                 mangaSourceManager = get(),
+                getReadLists = get(),
             )
         }
 

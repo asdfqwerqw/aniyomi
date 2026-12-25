@@ -90,6 +90,9 @@ class BackupRestorer(
 
         if (options.libraryEntries) {
             restoreAmount += backup.backupManga.size + backup.backupAnime.size
+            if (backup.backupReadLists.isNotEmpty()) {
+                restoreAmount += 1
+            }
         }
         if (options.categories) {
             restoreAmount += 2 // +2 for anime and manga categories
@@ -125,7 +128,22 @@ class BackupRestorer(
             }
             if (options.libraryEntries) {
                 restoreAnime(backup.backupAnime, if (options.categories) backup.backupAnimeCategories else emptyList())
-                restoreManga(backup.backupManga, if (options.categories) backup.backupCategories else emptyList())
+                val mangaJob = restoreManga(backup.backupManga, if (options.categories) backup.backupCategories else emptyList())
+                if (backup.backupReadLists.isNotEmpty()) {
+                    launch {
+                        mangaJob.join()
+                        ensureActive()
+                        eu.kanade.tachiyomi.data.backup.restore.restorers.ReadListBackupRestorer()
+                            .invoke(backup.backupReadLists)
+                        restoreProgress += 1
+                        notifier.showRestoreProgress(
+                            "Read Lists",
+                            restoreProgress,
+                            restoreAmount,
+                            isSync,
+                        )
+                    }
+                }
             }
             if (options.extensionStores) {
                 restoreExtensionStores(backup.backupAnimeExtensionStores, backup.backupMangaExtensionRepo)

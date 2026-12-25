@@ -42,6 +42,7 @@ class LocalApiServer(
     private val getMangaHistory: GetMangaHistory,
     private val getMangaExtensionRepo: GetMangaExtensionRepo,
     private val mangaSourceManager: MangaSourceManager,
+    private val getReadLists: tachiyomi.domain.readlist.interactor.GetReadLists,
 ) : NanoHTTPD("0.0.0.0", portNumber) {
 
     private val json = Json {
@@ -252,6 +253,58 @@ class LocalApiServer(
                 )
             }
             return jsonResponse(repos)
+        }
+
+        if (path == "/api/readlists") {
+            val lists = getReadLists.awaitAll().map { rl ->
+                ApiReadList(
+                    id = rl.id.toString(),
+                    name = rl.name,
+                    color = rl.color,
+                    itemCount = rl.items.size,
+                    totalUnreadCount = rl.totalUnreadCount,
+                    categoryIds = rl.categoryIds.sorted().map { it.toString() },
+                    items = rl.items.mapIndexed { idx, item ->
+                        ApiReadListItem(
+                            mangaId = item.id.toString(),
+                            sourceId = item.manga.source.toString(),
+                            title = item.manga.title,
+                            position = idx,
+                            unreadCount = item.unreadCount,
+                            totalChapters = item.totalChapters,
+                        )
+                    },
+                )
+            }
+            return jsonResponse(lists)
+        }
+
+        val readListDetailMatch = READ_LIST_DETAIL_REGEX.matchEntire(path)
+        if (readListDetailMatch != null) {
+            val readListId = readListDetailMatch.groupValues[1].toLongOrNull()
+                ?: return errorResponse(Response.Status.BAD_REQUEST, "Invalid readListId")
+            val rl = getReadLists.awaitById(readListId)
+                ?: return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+            return jsonResponse(
+                ApiReadList(
+                    id = rl.id.toString(),
+                    name = rl.name,
+                    color = rl.color,
+                    itemCount = rl.items.size,
+                    totalUnreadCount = rl.totalUnreadCount,
+                    categoryIds = rl.categoryIds.sorted().map { it.toString() },
+                    items = rl.items.mapIndexed { idx, item ->
+                        ApiReadListItem(
+                            mangaId = item.id.toString(),
+                            sourceId = item.manga.source.toString(),
+                            title = item.manga.title,
+                            position = idx,
+                            unreadCount = item.unreadCount,
+                            totalChapters = item.totalChapters,
+                        )
+                    },
+                ),
+            )
         }
 
         if (path == "/api/sources") {
@@ -688,6 +741,7 @@ class LocalApiServer(
         private const val MAX_WORKERS = 8
         private const val SOURCE_TIMEOUT_MS = 20_000L
         private val LIBRARY_DETAIL_REGEX = Regex("^/api/library/(\\d+)(/chapters)?$")
+        private val READ_LIST_DETAIL_REGEX = Regex("^/api/readlists/(\\d+)$")
         private val SOURCE_ACTION_REGEX = Regex("^/api/sources/(-?\\d+)/(search|popular|latest|filters|manga)$")
     }
 }

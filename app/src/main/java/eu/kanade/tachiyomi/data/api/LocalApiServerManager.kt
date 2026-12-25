@@ -33,6 +33,7 @@ class LocalApiServerManager(
     private val getMangaHistory: GetMangaHistory,
     private val getMangaExtensionRepo: GetMangaExtensionRepo,
     private val mangaSourceManager: MangaSourceManager,
+    private val getReadLists: tachiyomi.domain.readlist.interactor.GetReadLists,
 ) {
     private var server: LocalApiServer? = null
     private var activePort: Int? = null
@@ -100,6 +101,7 @@ class LocalApiServerManager(
                 getMangaHistory = getMangaHistory,
                 getMangaExtensionRepo = getMangaExtensionRepo,
                 mangaSourceManager = mangaSourceManager,
+                getReadLists = getReadLists,
             )
             newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
             server = newServer

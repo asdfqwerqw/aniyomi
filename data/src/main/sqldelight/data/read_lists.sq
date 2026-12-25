@@ -1,0 +1,115 @@
+CREATE TABLE read_lists (
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    color INTEGER NOT NULL DEFAULT -11751600,
+    custom_cover_path TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE read_list_items (
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    read_list_id INTEGER NOT NULL,
+    manga_id INTEGER NOT NULL UNIQUE,
+    position INTEGER NOT NULL,
+    FOREIGN KEY(read_list_id) REFERENCES read_lists(_id) ON DELETE CASCADE,
+    FOREIGN KEY(manga_id) REFERENCES mangas(_id) ON DELETE CASCADE
+);
+
+CREATE INDEX read_list_items_list_pos_idx ON read_list_items(read_list_id, position);
+
+CREATE TRIGGER remove_read_list_item_on_unfavorite
+AFTER UPDATE OF favorite ON mangas
+WHEN OLD.favorite = 1 AND NEW.favorite = 0
+BEGIN
+    DELETE FROM read_list_items WHERE manga_id = NEW._id;
+    DELETE FROM read_lists
+    WHERE NOT EXISTS (
+        SELECT 1 FROM read_list_items WHERE read_list_id = read_lists._id
+    );
+END;
+
+getAllReadLists:
+SELECT _id, name, color, custom_cover_path, created_at, updated_at
+FROM read_lists
+ORDER BY name COLLATE NOCASE ASC;
+
+getReadListById:
+SELECT _id, name, color, custom_cover_path, created_at, updated_at
+FROM read_lists
+WHERE _id = :id;
+
+getReadListByMangaId:
+SELECT RL._id, RL.name, RL.color, RL.custom_cover_path, RL.created_at, RL.updated_at
+FROM read_lists RL
+JOIN read_list_items RLI ON RLI.read_list_id = RL._id
+JOIN mangas M ON M._id = RLI.manga_id
+WHERE RLI.manga_id = :mangaId AND M.favorite = 1
+LIMIT 1;
+
+getAllReadListItems:
+SELECT RLI._id, RLI.read_list_id, RLI.manga_id, RLI.position
+FROM read_list_items RLI
+JOIN mangas M ON M._id = RLI.manga_id
+WHERE M.favorite = 1
+ORDER BY RLI.read_list_id ASC, RLI.position ASC;
+
+getItemsByReadListId:
+SELECT RLI._id, RLI.read_list_id, RLI.manga_id, RLI.position
+FROM read_list_items RLI
+JOIN mangas M ON M._id = RLI.manga_id
+WHERE RLI.read_list_id = :readListId AND M.favorite = 1
+ORDER BY RLI.position ASC;
+
+getMaxPosition:
+SELECT coalesce(MAX(position), -1)
+FROM read_list_items
+WHERE read_list_id = :readListId;
+
+countItemsByReadListId:
+SELECT COUNT(*)
+FROM read_list_items
+WHERE read_list_id = :readListId;
+
+insertReadList:
+INSERT INTO read_lists(name, color, custom_cover_path, created_at, updated_at)
+VALUES (:name, :color, :customCoverPath, :createdAt, :updatedAt);
+
+selectLastInsertedRowId:
+SELECT last_insert_rowid();
+
+updateReadList:
+UPDATE read_lists
+SET
+    name = coalesce(:name, name),
+    color = coalesce(:color, color),
+    custom_cover_path = CASE WHEN :updateCustomCoverPath = 1 THEN :customCoverPath ELSE custom_cover_path END,
+    updated_at = :updatedAt
+WHERE _id = :id;
+
+deleteReadList:
+DELETE FROM read_lists
+WHERE _id = :id;
+
+deleteEmptyReadLists:
+DELETE FROM read_lists
+WHERE NOT EXISTS (
+    SELECT 1 FROM read_list_items WHERE read_list_id = read_lists._id
+);
+
+insertOrReplaceItem:
+INSERT OR REPLACE INTO read_list_items(read_list_id, manga_id, position)
+VALUES (:readListId, :mangaId, :position);
+
+deleteItemByMangaId:
+DELETE FROM read_list_items
+WHERE manga_id = :mangaId;
+
+deleteItemsByReadListId:
+DELETE FROM read_list_items
+WHERE read_list_id = :readListId;
+
+updateItemPosition:
+UPDATE read_list_items
+SET position = :position
+WHERE read_list_id = :readListId AND manga_id = :mangaId;

@@ -126,6 +126,11 @@ class BackupCreator(
                 backupExtensions = backupExtensions(options),
                 backupAnimeExtensionStores = backupAnimeExtensionStores(options),
                 backupCustomButton = backupCustomButtons(options),
+                backupReadLists = if (options.libraryEntries) {
+                    eu.kanade.tachiyomi.data.backup.create.creators.ReadListBackupCreator().invoke()
+                } else {
+                    emptyList()
+                },
             )
 
             val byteArray = parser.encodeToByteArray(Backup.serializer(), backup)
