@@ -226,6 +226,15 @@ data class ApiSetMangaCategoriesRequest(
 )
 
 @Serializable
+data class ApiAddLibraryMangaRequest(
+    val sourceId: String,
+    val mangaUrl: String,
+    val title: String? = null,
+    val categoryIds: List<String>? = null,
+    val readListId: String? = null,
+)
+
+@Serializable
 data class ApiWriteSuccessResponse(
     val ok: Boolean,
     val id: String? = null,

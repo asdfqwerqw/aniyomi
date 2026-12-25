@@ -41,6 +41,9 @@ class LocalApiServerManager(
     private val updateReadList: tachiyomi.domain.readlist.interactor.UpdateReadList,
     private val deleteReadList: tachiyomi.domain.readlist.interactor.DeleteReadList,
     private val setMangaCategories: tachiyomi.domain.category.manga.interactor.SetMangaCategories,
+    private val networkToLocalManga: tachiyomi.domain.entries.manga.interactor.NetworkToLocalManga,
+    private val updateManga: eu.kanade.domain.entries.manga.interactor.UpdateManga,
+    private val syncChaptersWithSource: eu.kanade.domain.items.chapter.interactor.SyncChaptersWithSource,
 ) {
     private var server: LocalApiServer? = null
     private var activePort: Int? = null
@@ -202,6 +205,9 @@ class LocalApiServerManager(
                 updateReadList = updateReadList,
                 deleteReadList = deleteReadList,
                 setMangaCategories = setMangaCategories,
+                networkToLocalManga = networkToLocalManga,
+                updateManga = updateManga,
+                syncChaptersWithSource = syncChaptersWithSource,
                 pairCodeExchanger = ::exchangePairingCode,
             )
             newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)

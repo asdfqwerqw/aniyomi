@@ -257,6 +257,9 @@ class AppModule(val app: Application) : InjektModule {
                 updateReadList = get(),
                 deleteReadList = get(),
                 setMangaCategories = get(),
+                networkToLocalManga = get(),
+                updateManga = get(),
+                syncChaptersWithSource = get(),
             )
         }
 

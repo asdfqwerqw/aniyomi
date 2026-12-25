@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.api
 
+import eu.kanade.domain.entries.manga.model.toDomainManga
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Filter
@@ -52,6 +53,9 @@ class LocalApiServer(
     private val updateReadList: tachiyomi.domain.readlist.interactor.UpdateReadList,
     private val deleteReadList: tachiyomi.domain.readlist.interactor.DeleteReadList,
     private val setMangaCategories: tachiyomi.domain.category.manga.interactor.SetMangaCategories,
+    private val networkToLocalManga: tachiyomi.domain.entries.manga.interactor.NetworkToLocalManga,
+    private val updateManga: eu.kanade.domain.entries.manga.interactor.UpdateManga,
+    private val syncChaptersWithSource: eu.kanade.domain.items.chapter.interactor.SyncChaptersWithSource,
     private val pairCodeExchanger: (String) -> String? = { null },
 ) : NanoHTTPD("0.0.0.0", portNumber) {
 
@@ -779,6 +783,81 @@ class LocalApiServer(
     }
 
     private suspend fun routeWrite(method: Method, path: String, session: IHTTPSession): Response {
+        if (method == Method.POST && path == "/api/library") {
+            val req = decodeJsonBody<ApiAddLibraryMangaRequest>(session)
+            val sourceId = req.sourceId.trim().toLongOrNull()
+                ?: throw IllegalArgumentException("Invalid sourceId")
+            val source = mangaSourceManager.get(sourceId) as? CatalogueSource
+                ?: return errorResponse(Response.Status.NOT_FOUND, "Manga source not found: $sourceId")
+            val rawUrl = req.mangaUrl.trim()
+            if (rawUrl.isEmpty()) throw IllegalArgumentException("mangaUrl cannot be empty")
+            val normalizedUrl = normalizeMangaUrlForSource(source, rawUrl)
+
+            val validatedCategoryIds = req.categoryIds?.let { rawIds ->
+                val filtered = parseIdList(rawIds, "categoryIds").filter { it != 0L }
+                val existingCategoryIds = getMangaCategories.await().map { it.id }.toSet()
+                val unknownIds = filtered.filter { it !in existingCategoryIds }
+                if (unknownIds.isNotEmpty()) {
+                    throw IllegalArgumentException("Unknown category ID(s): ${unknownIds.joinToString(", ")}")
+                }
+                filtered
+            }
+
+            val validatedReadListId = req.readListId?.trim()?.takeIf { it.isNotEmpty() }?.let { rawId ->
+                val parsedId = rawId.toLongOrNull() ?: throw IllegalArgumentException("Invalid readListId")
+                if (getReadLists.awaitById(parsedId) == null) {
+                    return errorResponse(Response.Status.NOT_FOUND, "Read list not found")
+                }
+                parsedId
+            }
+
+            val inputManga = SManga.create().apply {
+                url = normalizedUrl
+                title = req.title?.trim().orEmpty()
+            }
+            val fetched = withTimeout(SOURCE_TIMEOUT_MS) {
+                source.getMangaDetails(inputManga)
+            }
+            val resolvedTitle = runCatching { fetched.title }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: req.title?.trim()?.takeIf { it.isNotBlank() }
+                ?: normalizedUrl
+            fetched.url = normalizedUrl
+            fetched.title = resolvedTitle
+
+            val localManga = networkToLocalManga.await(fetched.toDomainManga(source.id))
+            updateManga.awaitUpdateFromSource(localManga, fetched, manualFetch = true)
+            if (!localManga.favorite) {
+                updateManga.awaitUpdateFavorite(localManga.id, true)
+            }
+
+            val chapterCount = runCatching {
+                withTimeout(SOURCE_TIMEOUT_MS) {
+                    val freshManga = getManga.await(localManga.id) ?: localManga
+                    val rawChapters = source.getChapterList(fetched)
+                    if (rawChapters.isNotEmpty()) {
+                        syncChaptersWithSource.await(rawChapters, freshManga, source, manualFetch = true)
+                    }
+                    getChaptersByMangaId.await(localManga.id).size
+                }
+            }.getOrElse { getChaptersByMangaId.await(localManga.id).size }
+
+            if (validatedCategoryIds != null) {
+                setMangaCategories.await(localManga.id, validatedCategoryIds)
+            }
+            if (validatedReadListId != null) {
+                addMangasToReadList.await(validatedReadListId, listOf(localManga.id))
+            }
+
+            return jsonResponse(
+                ApiWriteSuccessResponse(
+                    ok = true,
+                    id = localManga.id.toString(),
+                    message = "Added '$resolvedTitle' to library ($chapterCount chapters)",
+                ),
+                Response.Status.CREATED,
+            )
+        }
+
         if (method == Method.POST && path == "/api/readlists") {
             val req = decodeJsonBody<ApiCreateReadListRequest>(session)
             val name = req.name.trim()
