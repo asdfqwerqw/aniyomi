@@ -52,6 +52,7 @@ class LocalApiServer(
     private val updateReadList: tachiyomi.domain.readlist.interactor.UpdateReadList,
     private val deleteReadList: tachiyomi.domain.readlist.interactor.DeleteReadList,
     private val setMangaCategories: tachiyomi.domain.category.manga.interactor.SetMangaCategories,
+    private val pairCodeExchanger: (String) -> String? = { null },
 ) : NanoHTTPD("0.0.0.0", portNumber) {
 
     private val json = Json {
@@ -78,12 +79,29 @@ class LocalApiServer(
             return errorResponse(Response.Status.METHOD_NOT_ALLOWED, "Method $method is not supported")
         }
 
+        val path = session.uri.trimEnd('/').ifEmpty { "/" }
+
+        if (method == Method.POST && path == "/api/pair") {
+            return try {
+                val req = decodeJsonBody<ApiPairRequest>(session)
+                val token = pairCodeExchanger(req.code)
+                if (token != null) {
+                    jsonResponse(ApiPairResponse(token = token, port = portNumber))
+                } else {
+                    errorResponse(Response.Status.UNAUTHORIZED, "Invalid or expired pairing code")
+                }
+            } catch (e: IllegalArgumentException) {
+                errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid pairing request")
+            } catch (e: Exception) {
+                errorResponse(Response.Status.INTERNAL_ERROR, e.message ?: "Pairing error")
+            }
+        }
+
         val expectedToken = authTokenProvider().trim()
         if (expectedToken.isEmpty() || !isAuthorized(session, expectedToken)) {
             return errorResponse(Response.Status.UNAUTHORIZED, "Invalid or missing API token")
         }
 
-        val path = session.uri.trimEnd('/').ifEmpty { "/" }
         val params = session.parameters
 
         if (method != Method.GET && !allowWriteProvider()) {

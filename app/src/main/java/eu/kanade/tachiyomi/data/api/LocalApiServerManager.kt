@@ -45,12 +45,63 @@ class LocalApiServerManager(
     private var server: LocalApiServer? = null
     private var activePort: Int? = null
     private var foregroundServiceActive = false
+    private var discoverySocket: java.net.DatagramSocket? = null
+
+    private val pairingLock = Any()
+    private var activePairCode: String? = null
+    private var pairCodeExpiresAt: Long = 0L
+    private var pairFailedAttempts: Int = 0
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _pairingCode = MutableStateFlow<String?>(null)
+    val pairingCode: StateFlow<String?> = _pairingCode.asStateFlow()
+
+    fun startPairing(): String {
+        val code = "%06d".format(java.security.SecureRandom().nextInt(1_000_000))
+        synchronized(pairingLock) {
+            activePairCode = code
+            pairCodeExpiresAt = System.currentTimeMillis() + PAIRING_TTL_MS
+            pairFailedAttempts = 0
+        }
+        _pairingCode.value = code
+        return code
+    }
+
+    fun exchangePairingCode(candidate: String): String? {
+        val cleaned = candidate.trim()
+        if (cleaned.isEmpty()) return null
+        val matched = synchronized(pairingLock) {
+            val expected = activePairCode ?: return@synchronized false
+            if (System.currentTimeMillis() > pairCodeExpiresAt) {
+                activePairCode = null
+                _pairingCode.value = null
+                return@synchronized false
+            }
+            val isEqual = java.security.MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                cleaned.toByteArray(Charsets.UTF_8),
+            )
+            if (isEqual) {
+                activePairCode = null
+                pairFailedAttempts = 0
+                _pairingCode.value = null
+                true
+            } else {
+                pairFailedAttempts++
+                if (pairFailedAttempts >= MAX_PAIR_ATTEMPTS) {
+                    activePairCode = null
+                    _pairingCode.value = null
+                }
+                false
+            }
+        }
+        return if (matched) preferences.ensureAuthToken() else null
+    }
 
     fun startObserving(scope: CoroutineScope) {
         combine(
@@ -117,10 +168,12 @@ class LocalApiServerManager(
                 updateReadList = updateReadList,
                 deleteReadList = deleteReadList,
                 setMangaCategories = setMangaCategories,
+                pairCodeExchanger = ::exchangePairingCode,
             )
             newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
             server = newServer
             activePort = port
+            startDiscoveryResponder(port)
             _isRunning.value = true
             _lastError.value = null
             logcat(LogPriority.INFO) { "LocalApiServer started on port $port" }
@@ -131,8 +184,64 @@ class LocalApiServerManager(
         }
     }
 
+    private fun startDiscoveryResponder(httpPort: Int) {
+        stopDiscoveryResponder()
+        try {
+            val socket = java.net.DatagramSocket(DISCOVERY_PORT).apply {
+                broadcast = true
+                reuseAddress = true
+            }
+            discoverySocket = socket
+            Thread(
+                {
+                    val buf = ByteArray(256)
+                    val replyBytes = """{"app":"Aniyomi","port":$httpPort}""".toByteArray(Charsets.UTF_8)
+                    while (!socket.isClosed) {
+                        try {
+                            val packet = java.net.DatagramPacket(buf, buf.size)
+                            socket.receive(packet)
+                            val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
+                            if (msg == DISCOVERY_MAGIC) {
+                                val reply = java.net.DatagramPacket(
+                                    replyBytes,
+                                    replyBytes.size,
+                                    packet.address,
+                                    packet.port,
+                                )
+                                socket.send(reply)
+                            }
+                        } catch (_: Exception) {
+                            if (socket.isClosed) break
+                        }
+                    }
+                },
+                "LocalApi-Discovery",
+            ).apply {
+                isDaemon = true
+                start()
+            }
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "Failed to start UDP discovery responder on port $DISCOVERY_PORT" }
+        }
+    }
+
+    private fun stopDiscoveryResponder() {
+        try {
+            discoverySocket?.close()
+        } catch (_: Exception) {
+            // ignore
+        } finally {
+            discoverySocket = null
+        }
+    }
+
     @Synchronized
     fun stop() {
+        stopDiscoveryResponder()
+        synchronized(pairingLock) {
+            activePairCode = null
+            _pairingCode.value = null
+        }
         try {
             server?.stop()
         } catch (e: Exception) {
@@ -174,5 +283,12 @@ class LocalApiServerManager(
             parts[0] == 100 && parts[1] in 64..127 -> true // Tailscale CGNAT range
             else -> false
         }
+    }
+
+    companion object {
+        const val DISCOVERY_PORT = 48765
+        const val DISCOVERY_MAGIC = "ANIYOMI_MCP_DISCOVER"
+        private const val PAIRING_TTL_MS = 5 * 60_000L
+        private const val MAX_PAIR_ATTEMPTS = 5
     }
 }

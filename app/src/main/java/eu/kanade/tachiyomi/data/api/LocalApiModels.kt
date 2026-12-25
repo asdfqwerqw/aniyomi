@@ -233,6 +233,17 @@ data class ApiWriteSuccessResponse(
 )
 
 @Serializable
+data class ApiPairRequest(
+    val code: String,
+)
+
+@Serializable
+data class ApiPairResponse(
+    val token: String,
+    val port: Int,
+)
+
+@Serializable
 data class ApiErrorResponse(
     val error: String,
 )

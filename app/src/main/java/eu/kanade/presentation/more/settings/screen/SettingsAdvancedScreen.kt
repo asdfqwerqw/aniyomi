@@ -567,6 +567,7 @@ object SettingsAdvancedScreen : SearchableSettings {
         val authToken by localApiPreferences.authToken().collectAsState()
         val isRunning by localApiServerManager.isRunning.collectAsState()
         val lastError by localApiServerManager.lastError.collectAsState()
+        val activePairingCode by localApiServerManager.pairingCode.collectAsState()
         var ipAddresses by remember { mutableStateOf<List<String>>(emptyList()) }
 
         androidx.compose.runtime.LaunchedEffect(enabled, isRunning) {
@@ -603,6 +604,24 @@ object SettingsAdvancedScreen : SearchableSettings {
                     preference = localApiPreferences.allowWrite(),
                     title = "Allow write API (MCP)",
                     subtitle = "Allow MCP client to create/edit/reorder Read Lists and update manga categories",
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = "Pair with PC (6-digit code)",
+                    subtitle = if (activePairingCode != null) {
+                        "Code: $activePairingCode (valid 5 min) — run: npm run pair $activePairingCode"
+                    } else {
+                        "Tap to generate a 6-digit code, then run 'npm run pair <6-digits>' on PC"
+                    },
+                    enabled = enabled && isRunning,
+                    onClick = {
+                        val code = localApiServerManager.startPairing()
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as? android.content.ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("Aniyomi Pairing Code", code),
+                        )
+                        context.toast("Pairing code: $code (valid 5 min)")
+                    },
                 ),
                 Preference.PreferenceItem.EditTextPreference(
                     preference = localApiPreferences.port(),
