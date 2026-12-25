@@ -237,6 +237,17 @@ class AppModule(val app: Application) : InjektModule {
 
         addSingletonFactory { TorrentServerApi(get(), get()) }
         addSingletonFactory { TorrentServerUtils(get(), get()) }
+        addSingletonFactory {
+            eu.kanade.tachiyomi.data.api.LocalApiServerManager(
+                preferences = get(),
+                getLibraryManga = get(),
+                getMangaCategories = get(),
+                getChaptersByMangaId = get(),
+                getMangaHistory = get(),
+                getMangaExtensionRepo = get(),
+                mangaSourceManager = get(),
+            )
+        }
 
         // Asynchronously init expensive components for a faster cold start
         ContextCompat.getMainExecutor(app).execute {

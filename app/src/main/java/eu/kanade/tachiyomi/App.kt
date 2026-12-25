@@ -161,6 +161,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             LogcatLogger.install(AndroidLogcatLogger(LogPriority.VERBOSE))
         }
 
+        Injekt.get<eu.kanade.tachiyomi.data.api.LocalApiServerManager>().startObserving(scope)
+
         initializeMigrator()
     }
 

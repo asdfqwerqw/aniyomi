@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,6 +144,7 @@ object SettingsAdvancedScreen : SearchableSettings {
             // SY -->
             getDataSaverGroup(),
             // SY <--
+            getLocalApiGroup(),
         )
     }
 
@@ -554,4 +556,56 @@ object SettingsAdvancedScreen : SearchableSettings {
         )
     }
     // SY <--
+
+    @Composable
+    private fun getLocalApiGroup(): Preference.PreferenceGroup {
+        val localApiPreferences = remember { Injekt.get<eu.kanade.tachiyomi.data.api.LocalApiPreferences>() }
+        val localApiServerManager = remember { Injekt.get<eu.kanade.tachiyomi.data.api.LocalApiServerManager>() }
+        val enabled by localApiPreferences.enabled().collectAsState()
+        val portText by localApiPreferences.port().collectAsState()
+        val authToken by localApiPreferences.authToken().collectAsState()
+        val isRunning by localApiServerManager.isRunning.collectAsState()
+        val lastError by localApiServerManager.lastError.collectAsState()
+        val ipAddresses = remember(enabled, isRunning) { localApiServerManager.getDeviceIpAddresses() }
+
+        val effectivePort = localApiPreferences.parsedPort()
+        val statusSubtitle = when {
+            !enabled -> "Expose library, history, repos, and installed manga sources over local HTTP API"
+            lastError != null -> "Error: $lastError"
+            isRunning -> {
+                val hosts = if (ipAddresses.isEmpty()) {
+                    "http://127.0.0.1:$effectivePort"
+                } else {
+                    ipAddresses.joinToString(", ") { "http://$it:$effectivePort" }
+                }
+                "Running on $hosts"
+            }
+            else -> "Starting on port $effectivePort..."
+        }
+
+        return Preference.PreferenceGroup(
+            title = "Local API server (MCP)",
+            preferenceItems = persistentListOf(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = localApiPreferences.enabled(),
+                    title = "Enable local HTTP API server",
+                    subtitle = statusSubtitle,
+                ),
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = localApiPreferences.port(),
+                    title = "API server port",
+                    subtitle = "Port $portText (default: ${eu.kanade.tachiyomi.data.api.LocalApiPreferences.DEFAULT_PORT})",
+                ),
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = localApiPreferences.authToken(),
+                    title = "API auth token",
+                    subtitle = if (authToken.isBlank()) {
+                        "Optional Bearer token (currently disabled)"
+                    } else {
+                        "Bearer token configured (${authToken.length} chars)"
+                    },
+                ),
+            ),
+        )
+    }
 }
