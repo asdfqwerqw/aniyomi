@@ -81,3 +81,7 @@
 
 # XmlUtil
 -keep public enum nl.adaptivity.xmlutil.EventType { *; }
+
+# NanoHTTPD (Local API server)
+-keep class fi.iki.elonen.** { *; }
+-dontwarn fi.iki.elonen.**

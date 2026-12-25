@@ -50,16 +50,16 @@ jobs:
             echo "Restored persistent debug.keystore in $KEYSTORE_DIR"
           fi
 
-      - name: Build installable debug APK
-        run: ./gradlew assembleDebug -PbuildNumber=${{ github.run_number }}
+      - name: Build installable preview APK
+        run: ./gradlew assemblePreview -PbuildNumber=${{ github.run_number }}
 
-      - name: Upload Debug APK (arm64-v8a)
+      - name: Upload Preview APK (arm64-v8a)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: debug-arm64-v8a-${{ github.sha }}
-          path: app/build/outputs/apk/debug/*arm64-v8a*.apk
+          name: preview-arm64-v8a-${{ github.sha }}
+          path: app/build/outputs/apk/preview/*arm64-v8a*.apk
 
-      - name: Publish Debug APK to Release
+      - name: Publish Preview APK to Release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,15 +67,15 @@ jobs:
           set -e
           CUSTOM_VERSION=$(cat CUSTOM_VERSION 2>/dev/null | tr -d '[:space:]')
           CUSTOM_VERSION=${CUSTOM_VERSION:-1.0.0}
-          APK_PATH=$(ls app/build/outputs/apk/debug/*arm64-v8a*.apk | head -n 1)
-          cp "$APK_PATH" aniyomi-arm64-v8a-debug.apk
-          TITLE="Aniyomi MCP v${CUSTOM_VERSION} (arm64-v8a)"
-          NOTES="Auto-built installable Debug APK (\`arm64-v8a\`) — **v${CUSTOM_VERSION}+${GITHUB_RUN_NUMBER}** (\`versionCode: $((132000 + GITHUB_RUN_NUMBER))\`, commit \`${GITHUB_SHA::7}\`)."
+          APK_PATH=$(ls app/build/outputs/apk/preview/*arm64-v8a*.apk | head -n 1)
+          cp "$APK_PATH" aniyomi-arm64-v8a-preview.apk
+          TITLE="Aniyomi MCP v${CUSTOM_VERSION} (arm64-v8a Preview)"
+          NOTES="Auto-built R8-optimized installable Preview APK (\`arm64-v8a\`) — **v${CUSTOM_VERSION}+${GITHUB_RUN_NUMBER}** (\`versionCode: $((132000 + GITHUB_RUN_NUMBER))\`, commit \`${GITHUB_SHA::7}\`)."
           if gh release view debug-latest >/dev/null 2>&1; then
-            gh release upload debug-latest aniyomi-arm64-v8a-debug.apk --clobber
+            gh release upload debug-latest aniyomi-arm64-v8a-preview.apk --clobber
             gh release edit debug-latest --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
           else
-            gh release create debug-latest aniyomi-arm64-v8a-debug.apk \
+            gh release create debug-latest aniyomi-arm64-v8a-preview.apk \
               --prerelease \
               --title "$TITLE" \
               --notes "$NOTES" \
