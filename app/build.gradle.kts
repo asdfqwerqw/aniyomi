@@ -19,7 +19,17 @@ android {
     defaultConfig {
         applicationId = "xyz.jmir.tachiyomi.mi"
 
-        versionCode = 132
+        val customSemVer = rootProject.file("CUSTOM_VERSION")
+            .takeIf { it.exists() }
+            ?.readText()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "1.0.0"
+        val ciBuildNumber = providers.gradleProperty("buildNumber").orNull?.toIntOrNull()
+            ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+            ?: 0
+
+        versionCode = 132_000 + ciBuildNumber
         versionName = "0.18.2.1"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getCommitCount()}\"")
@@ -43,9 +53,19 @@ android {
     }
 
     buildTypes {
+        val customSemVer = rootProject.file("CUSTOM_VERSION")
+            .takeIf { it.exists() }
+            ?.readText()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "1.0.0"
+        val ciBuildNumber = providers.gradleProperty("buildNumber").orNull?.toIntOrNull()
+            ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+            ?: 0
+
         val debug by getting {
             applicationIdSuffix = ".dev"
-            versionNameSuffix = "-${getCommitCount()}"
+            versionNameSuffix = "-mcp.$customSemVer+$ciBuildNumber"
             isPseudoLocalesEnabled = true
         }
         val release by getting {
