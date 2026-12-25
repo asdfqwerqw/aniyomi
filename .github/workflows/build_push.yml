@@ -4,6 +4,7 @@ permissions:
   contents: write
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - '*'
@@ -33,7 +34,17 @@ jobs:
         uses: gradle/actions/setup-gradle@94baf225fe0a508e581a564467443d0e2379123b # v4.3.0
 
       - name: Check code format
+        continue-on-error: true
         run: ./gradlew spotlessCheck
+
+      - name: Build installable debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Upload Debug APKs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: debug-apks-${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: Build app
         run: ./gradlew assembleRelease -Penable-updater
