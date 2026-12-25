@@ -200,6 +200,7 @@ class MangaScreen(
                     } else {
                         showAddToReadListDialog = true
                     }
+                    Unit
                 }.takeIf { successState.manga.favorite },
                 readListMenuTitle = if (currentReadList != null) {
                     "Remove from read list (${currentReadList!!.name})"
